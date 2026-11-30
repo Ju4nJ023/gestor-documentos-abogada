@@ -63,9 +63,41 @@ function reloadSupabaseClient() {
 }
 
 /**
- * Guarda las credenciales de Supabase en el archivo .env local
+ * Valida las credenciales de Supabase antes de escribirlas en .env.
+ * - La URL debe ser https://<proyecto>.supabase.co: así todos los archivos solo pueden subir a Supabase.
+ * - La clave no puede contener espacios ni saltos de línea (evita inyectar variables en .env).
+ * Devuelve un mensaje de error o null si todo es correcto.
+ */
+function validateSupabaseCredentials({ supabaseUrl, supabaseKey }) {
+    if (supabaseUrl !== undefined) {
+        if (typeof supabaseUrl !== 'string') return 'La URL de Supabase no es válida.';
+        let parsed;
+        try {
+            parsed = new URL(supabaseUrl.trim());
+        } catch {
+            return 'La URL de Supabase no es válida.';
+        }
+        const isSupabaseHost = parsed.hostname.endsWith('.supabase.co');
+        if (parsed.protocol !== 'https:' || !isSupabaseHost || parsed.search || parsed.hash) {
+            return 'La URL debe tener el formato https://<proyecto>.supabase.co';
+        }
+    }
+    if (supabaseKey !== undefined) {
+        if (typeof supabaseKey !== 'string' || !/^[A-Za-z0-9._-]{20,500}$/.test(supabaseKey.trim())) {
+            return 'La clave de Supabase no tiene un formato válido.';
+        }
+    }
+    return null;
+}
+
+/**
+ * Guarda las credenciales de Supabase en el archivo .env local.
+ * La clave se guarda solo como variable de servidor: nunca como VITE_*, porque Vite la incrusta en el navegador.
  */
 function updateEnvCredentials({ supabaseUrl, supabaseKey }) {
+    const validationError = validateSupabaseCredentials({ supabaseUrl, supabaseKey });
+    if (validationError) throw new Error(validationError);
+
     let envContent = '';
     if (fs.existsSync(PROJECT_ENV_PATH)) {
         envContent = fs.readFileSync(PROJECT_ENV_PATH, 'utf-8');
@@ -88,10 +120,8 @@ function updateEnvCredentials({ supabaseUrl, supabaseKey }) {
         process.env.VITE_SUPABASE_URL = supabaseUrl.trim();
     }
     if (supabaseKey !== undefined) {
-        envContent = setOrUpdateVar(envContent, 'SUPABASE_KEY', supabaseKey);
-        envContent = setOrUpdateVar(envContent, 'VITE_SUPABASE_ANON_KEY', supabaseKey);
+        envContent = setOrUpdateVar(envContent, 'SUPABASE_KEY', supabaseKey.trim());
         process.env.SUPABASE_KEY = supabaseKey.trim();
-        process.env.VITE_SUPABASE_ANON_KEY = supabaseKey.trim();
     }
     fs.writeFileSync(PROJECT_ENV_PATH, envContent, 'utf-8');
     reloadSupabaseClient();
@@ -154,29 +184,31 @@ async function syncFileToCloud(fileRecord) {
         const storagePath = toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name);
 
         // Subir binario a Supabase Storage si existe en disco y pesa menos de 48 MB (límite plan gratuito Supabase = 50MB)
+        // Si el binario no se puede subir, NO se registra el documento como sincronizado:
+        // se lanza un error para que la sincronización lo cuente como fallido.
         if (fileRecord.fullPath && fs.existsSync(fileRecord.fullPath)) {
             const stats = fs.statSync(fileRecord.fullPath);
-            if (stats.size <= 48 * 1024 * 1024) {
-                const fileBuffer = fs.readFileSync(fileRecord.fullPath);
-                const contentType = getMimeType(fileRecord.fullPath);
+            if (stats.size > 48 * 1024 * 1024) {
+                throw new Error(`El archivo supera 48 MB y no se ha subido a la nube.`);
+            }
+            const fileBuffer = fs.readFileSync(fileRecord.fullPath);
+            const contentType = getMimeType(fileRecord.fullPath);
 
-                const { error: uploadError } = await supabase.storage
-                    .from(BUCKET_NAME)
-                    .upload(storagePath, fileBuffer, {
-                        contentType,
-                        upsert: true
-                    });
+            const { error: uploadError } = await supabase.storage
+                .from(BUCKET_NAME)
+                .upload(storagePath, fileBuffer, {
+                    contentType,
+                    upsert: true
+                });
 
-                if (uploadError && !uploadError.message.includes('already exists')) {
-                    console.warn(`☁️ [Storage Aviso] (${fileRecord.name}): ${uploadError.message}`);
-                } else {
-                    const { data: urlData } = supabase.storage
-                        .from(BUCKET_NAME)
-                        .getPublicUrl(storagePath);
-                    if (urlData && urlData.publicUrl) {
-                        publicUrl = urlData.publicUrl;
-                    }
-                }
+            if (uploadError && !uploadError.message.includes('already exists')) {
+                throw new Error(`No se pudo subir el archivo a Storage: ${uploadError.message}`);
+            }
+            const { data: urlData } = supabase.storage
+                .from(BUCKET_NAME)
+                .getPublicUrl(storagePath);
+            if (urlData && urlData.publicUrl) {
+                publicUrl = urlData.publicUrl;
             }
         }
 
@@ -306,6 +338,7 @@ module.exports = {
     getSupabase,
     reloadSupabaseClient,
     updateEnvCredentials,
+    validateSupabaseCredentials,
     syncCaseToCloud,
     syncFileToCloud,
     deleteFileFromCloud,

@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { randomBytes } = require('node:crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const express = require('express');
 const multer = require('multer');
 const {
@@ -39,7 +39,8 @@ const {
     deleteFileFromCloud,
     syncAllLocalToCloud,
     getCloudStatus,
-    updateEnvCredentials
+    updateEnvCredentials,
+    validateSupabaseCredentials
 } = require('./cloudSync.cjs');
 const { checkMiNubeConnection } = require('./minubeClient.cjs');
 
@@ -247,6 +248,39 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
 // --- SERVIDOR EXPRESS Y API REST ---
 const app = express();
 app.use(express.json());
+
+// Solo aceptamos peticiones que lleguen desde la propia máquina.
+// Así se bloquean el DNS rebinding (Host ajeno) y las peticiones lanzadas desde otras webs (Origin ajeno).
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function isLoopbackHostHeader(hostHeader) {
+    if (!hostHeader) return false;
+    try {
+        return LOOPBACK_HOSTNAMES.has(new URL(`http://${hostHeader}`).hostname);
+    } catch {
+        return false;
+    }
+}
+
+function isLoopbackOrigin(origin) {
+    if (!origin) return true; // Peticiones sin cabecera Origin (mismo origen, herramientas locales)
+    try {
+        const { protocol, hostname } = new URL(origin);
+        return (protocol === 'http:' || protocol === 'https:') && LOOPBACK_HOSTNAMES.has(hostname);
+    } catch {
+        return false;
+    }
+}
+
+app.use((req, res, next) => {
+    if (!isLoopbackHostHeader(req.get('host'))) {
+        return res.status(403).json({ error: 'Host no permitido.' });
+    }
+    if (!isLoopbackOrigin(req.get('origin'))) {
+        return res.status(403).json({ error: 'Origen no permitido.' });
+    }
+    next();
+});
 
 app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -486,12 +520,19 @@ app.post('/api/files/:id/open', (req, res) => {
     if (!filePath) {
         return res.status(404).json({ error: 'Archivo no encontrado' });
     }
-    execFile('cmd.exe', ['/c', 'start', '', filePath], (err) => {
-        if (err) {
-            return res.status(500).json({ error: err.message });
-        }
+    // explorer.exe recibe la ruta como un único argumento, sin pasar por cmd.exe,
+    // así que & % ^ o espacios en el nombre del archivo no se interpretan como comandos.
+    // explorer.exe puede devolver código de salida distinto de 0 aun abriendo bien el archivo, por eso no lo tratamos como error.
+    try {
+        const child = spawn('explorer.exe', [filePath], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.on('error', (err) => {
+            console.error('No se pudo abrir el archivo:', err);
+        });
+        child.unref();
         res.json({ success: true, message: 'Archivo abierto en Windows' });
-    });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
 });
 
 // 4c. Mostrar el archivo directamente en su carpeta del Explorador de Windows
@@ -785,6 +826,10 @@ app.post('/api/cloud/config', async (req, res) => {
     }
     try {
         const { supabaseUrl, supabaseKey } = req.body || {};
+        const validationError = validateSupabaseCredentials({ supabaseUrl, supabaseKey });
+        if (validationError) {
+            return res.status(400).json({ error: validationError });
+        }
         updateEnvCredentials({ supabaseUrl, supabaseKey });
 
         let syncResult = { synced: false, reason: 'La nube no está configurada o el modo de privacidad local está activo.' };
