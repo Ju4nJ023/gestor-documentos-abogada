@@ -99,6 +99,7 @@ function ensureLocalApiAvailable() {
 }
 
 class ApiAuthenticationError extends Error {}
+class UploadRejectedError extends Error {}
 
 function throwIfAuthenticationFailed(response: Response) {
   if (response.status === 401 || response.status === 403) {
@@ -333,8 +334,14 @@ export async function uploadFilesUnified(fileList: FileList) {
       });
       throwIfAuthenticationFailed(response);
       if (response.ok) return await response.json();
+      // El servidor local respondió pero rechazó la subida (archivo demasiado grande, demasiados archivos...).
+      // No se debe pasar a Supabase: esa vía se saltaría la lista de tipos permitidos y los límites del servidor.
+      if (response.status === 400 || response.status === 413) {
+        const body = await response.json().catch(() => null);
+        throw new UploadRejectedError(body?.error || 'El servidor rechazó la subida.');
+      }
     } catch (error) {
-      if (error instanceof ApiAuthenticationError) throw error;
+      if (error instanceof ApiAuthenticationError || error instanceof UploadRejectedError) throw error;
     }
   }
 

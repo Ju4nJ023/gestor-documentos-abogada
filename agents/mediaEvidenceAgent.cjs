@@ -79,12 +79,15 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
     let matchedFolder = null;
     let matchSource = '';
 
+    // Se compara por palabras completas: antes un nombre corto (3 letras) coincidía dentro de cualquier palabra del archivo.
+    // Si varias carpetas coinciden ("Caso García" y "Caso García López"), gana la de nombre más largo, que es la más específica.
+    let bestCoreLength = 0;
     for (const folder of knownFolders) {
         const core = normalizeClientCore(folder);
-        if (core.length >= 3 && lowerFilename.includes(core)) {
+        if (core.length >= 3 && core.length > bestCoreLength && ` ${lowerFilename} `.includes(` ${core} `)) {
             matchedFolder = folder;
+            bestCoreLength = core.length;
             matchSource = 'Coincidencia directa con el expediente en el nombre del archivo';
-            break;
         }
     }
 
@@ -126,7 +129,7 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
         for (const folder of knownFolders) {
             const core = normalizeClientCore(folder);
             const aiCore = normalizeClientCore(visualAnalysis.matchedCase);
-            if (core && aiCore && (core.includes(aiCore) || aiCore.includes(core))) {
+            if (core && aiCore && core === aiCore) {
                 matchedFolder = folder;
                 matchSource = 'Detectado visualmente dentro de la imagen/vídeo por Agente 3';
                 break;

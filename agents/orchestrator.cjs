@@ -44,6 +44,24 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
     // RAMA A: PRUEBAS MULTIMEDIA (FOTOS, VÍDEOS Y AUDIOS) -> AGENTE 3 (VISIÓN LOCAL + CORRELACIÓN)
     if (isVideo || isAudio || isImage) {
         const mediaResult = await runMediaEvidenceAgent(filePath, originalFilename, destDir);
+
+        // Sin expediente asociado, la prueba se deja en su sitio. Antes se seguía y fallaba al leer `caseFolder`, que es null.
+        if (!mediaResult.isLegalDocument || !mediaResult.caseFolder) {
+            return {
+                isLegalDocument: false,
+                casoName: null,
+                originalName: originalFilename,
+                newName: originalFilename,
+                type: isVideo ? 'video' : (isAudio ? 'audio' : 'image'),
+                status: 'needs_review',
+                confidence: 'baja',
+                method: mediaResult.agent,
+                reviewReason: mediaResult.reviewReason || 'No se pudo asociar esta prueba a un expediente existente; el archivo se deja en su ubicación original.',
+                summary: '',
+                contentText: ''
+            };
+        }
+
         const fileDateStr = stats.mtime.toISOString().split('T')[0];
 
         const cleanDocType = sanitizeFilename(mediaResult.docType);

@@ -70,8 +70,30 @@ if (!fs.existsSync(DEST_DIR)) {
     fs.mkdirSync(DEST_DIR, { recursive: true });
 }
 
+// Tipos de archivo que LexVault acepta y puede abrir (documentos, fotos, vídeos y audios).
+// Todo lo demás (.exe, .bat, .lnk, .hta, etc.) se rechaza al subir y no se abre desde la app.
+const ALLOWED_EXTENSIONS = new Set([
+    '.pdf', '.doc', '.docx', '.txt', '.text', '.md', '.rtf',
+    '.png', '.jpg', '.jpeg', '.webp',
+    '.mp4', '.avi', '.mov', '.mkv', '.wmv',
+    '.mp3', '.wav', '.m4a', '.ogg', '.aac'
+]);
+const MAX_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB por archivo
+const MAX_UPLOAD_FILES = 25;
+
 // Configuración de multer para subida manual temporal
-const upload = multer({ dest: path.join(os.tmpdir(), 'lexvault_uploads') });
+const upload = multer({
+    dest: path.join(os.tmpdir(), 'lexvault_uploads'),
+    limits: { fileSize: MAX_UPLOAD_BYTES, files: MAX_UPLOAD_FILES },
+    fileFilter: (req, file, cb) => {
+        if (ALLOWED_EXTENSIONS.has(path.extname(file.originalname).toLowerCase())) {
+            return cb(null, true);
+        }
+        if (!req.rejectedUploads) req.rejectedUploads = [];
+        req.rejectedUploads.push(file.originalname);
+        cb(null, false);
+    }
+});
 
 // Helper de retraso
 const delay = ms => new Promise(res => setTimeout(res, ms));
@@ -521,6 +543,9 @@ app.post('/api/files/:id/open', (req, res) => {
     if (!filePath) {
         return res.status(404).json({ error: 'Archivo no encontrado' });
     }
+    if (!ALLOWED_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
+        return res.status(403).json({ error: 'Este tipo de archivo no se puede abrir desde LexVault.' });
+    }
     // explorer.exe recibe la ruta como un único argumento, sin pasar por cmd.exe,
     // así que & % ^ o espacios en el nombre del archivo no se interpretan como comandos.
     // explorer.exe puede devolver código de salida distinto de 0 aun abriendo bien el archivo, por eso no lo tratamos como error.
@@ -738,16 +763,38 @@ app.delete('/api/files/:id', (req, res) => {
 });
 
 // 7. Subida manual directa de archivos (drag and drop en la web)
-app.post('/api/upload', upload.array('files'), async (req, res) => {
+// Si multer rechaza la subida (archivo demasiado grande o demasiados archivos), se responde con un mensaje claro en JSON.
+function receiveUploads(req, res, next) {
+    upload.array('files')(req, res, (error) => {
+        if (!error) return next();
+        if (error instanceof multer.MulterError) {
+            if (error.code === 'LIMIT_FILE_SIZE') {
+                return res.status(413).json({ error: `Un archivo supera el límite de ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.` });
+            }
+            if (error.code === 'LIMIT_FILE_COUNT') {
+                return res.status(400).json({ error: `Solo se pueden subir ${MAX_UPLOAD_FILES} archivos a la vez.` });
+            }
+            return res.status(400).json({ error: 'No se pudo recibir la subida.' });
+        }
+        return res.status(500).json({ error: error.message });
+    });
+}
+
+app.post('/api/upload', receiveUploads, async (req, res) => {
     try {
-        if (!req.files || req.files.length === 0) {
+        const rejectedUploads = req.rejectedUploads || [];
+        if ((!req.files || req.files.length === 0) && rejectedUploads.length === 0) {
             return res.status(400).json({ error: 'No se enviaron archivos' });
         }
 
         const processed = [];
         const skipped = [];
-        const failures = [];
-        for (const file of req.files) {
+        // Los archivos de un tipo no permitido se rechazan y se avisan; no se guardan.
+        const failures = rejectedUploads.map(originalName => ({
+            originalName,
+            error: 'Este tipo de archivo no está permitido en LexVault.'
+        }));
+        for (const file of (req.files || [])) {
             try {
                 const moved = await processAndMoveFile(file.path, file.originalname);
                 if (moved) processed.push({ originalName: file.originalname });

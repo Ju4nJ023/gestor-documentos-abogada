@@ -43,8 +43,8 @@ function getKnownCaseFolders(destDir) {
 /**
  * Dado un nombre de cliente/caso (ej: "Caso Gómez Pérez") y una fecha del documento (ej: "2026-07-20"),
  * comprueba si ya existe una carpeta para ese cliente en disco.
- * - Si ya existe (ej: "Caso Gómez Pérez - 2026-07-20" o "Caso Gómez Pérez"), devuelve esa carpeta exacta
- *   (o la renombra para incluir la fecha si no la tenía).
+ * - Si ya existe (ej: "Caso Gómez Pérez - 2026-07-20" o "Caso Gómez Pérez") con el mismo nombre de cliente,
+ *   devuelve esa carpeta tal cual está en disco (no la renombra).
  * - Si es un caso nuevo, genera el formato estándar con Nombre del Caso y Fecha: "Caso <Cliente> - <Fecha>".
  */
 function resolveCaseFolderWithDate(rawCaseName, caseDateStr, destDir) {
@@ -72,20 +72,10 @@ function resolveCaseFolderWithDate(rawCaseName, caseDateStr, destDir) {
     if (targetCore.length >= 3) {
         for (const folder of knownFolders) {
             const folderCore = normalizeClientCore(folder);
-            if (folderCore && (folderCore === targetCore || folderCore.includes(targetCore) || targetCore.includes(folderCore))) {
-                // Si la carpeta existente aún no tenía la fecha en su nombre, podemos usar la existente o actualizarla con fecha
-                const hasDateInFolder = /\d{4}-\d{2}-\d{2}/.test(folder);
-                if (!hasDateInFolder && destDir) {
-                    const upgradedName = `${formattedBase} - ${cleanDate}`;
-                    const oldPath = path.join(destDir, folder);
-                    const newPath = path.join(destDir, upgradedName);
-                    try {
-                        if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
-                            fs.renameSync(oldPath, newPath);
-                            return upgradedName;
-                        }
-                    } catch (_) {}
-                }
+            // Solo se reutiliza una carpeta cuando el nombre del cliente coincide EXACTO.
+            // Antes bastaba con que uno contuviera al otro, y "Caso García" se mezclaba con "Caso García López".
+            // Tampoco se renombra ya la carpeta en disco: los metadatos usan la ruta como clave y los documentos perdían su resumen y su búsqueda.
+            if (folderCore && folderCore === targetCore) {
                 return folder;
             }
         }

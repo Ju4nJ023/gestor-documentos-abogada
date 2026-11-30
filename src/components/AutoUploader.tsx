@@ -32,14 +32,18 @@ export const AutoUploader: React.FC<AutoUploaderProps> = ({ onUploadSuccess }) =
 
       if (failedCount > 0) {
         setStatus('error');
-        setLog(`${processedCount} archivado(s), ${skippedCount} dejado(s) en su sitio y ${failedCount} con error.`);
-        setTimeout(() => setStatus('idle'), 4000);
+        const firstFailure = result?.failures?.[0];
+        const detail = firstFailure?.originalName
+          ? ` Primer error: "${firstFailure.originalName}" (${firstFailure.error || 'no se pudo procesar'}).`
+          : '';
+        setLog(`${processedCount} archivado(s), ${skippedCount} sin archivar y ${failedCount} con error.${detail}`);
+        setTimeout(() => setStatus('idle'), 8000);
         return;
       }
 
       setStatus('success');
       setLog(skippedCount > 0
-        ? `${processedCount} archivado(s); ${skippedCount} sin relación clara con un expediente, se dejaron en su sitio.`
+        ? `${processedCount} archivado(s); ${skippedCount} sin relación clara con un expediente: no se archivaron y tu archivo original no se ha movido.`
         : '¡Archivos analizados, clasificados y sincronizados con éxito!');
 
       setTimeout(() => {
