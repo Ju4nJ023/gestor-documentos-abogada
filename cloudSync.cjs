@@ -251,18 +251,25 @@ async function syncFileToCloud(fileRecord) {
 /**
  * Elimina un documento de la nube cuando se envía a la Papelera local
  */
-async function deleteFileFromCloud(fileRecord) {
+async function deleteFileFromCloud(fileRecord, options = {}) {
     const supabase = getSupabase();
     if (!supabase || !fileRecord) return false;
 
     try {
-        const storagePath = toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name);
-        await supabase.storage.from(BUCKET_NAME).remove([storagePath]);
-        await supabase.from('documents').delete().eq('id', fileRecord.id);
+        // Supabase no lanza excepciones: devuelve el fallo en `error`. Hay que mirarlo para no dar por bueno un borrado fallido.
+        // `keepStorageObject` evita borrar el archivo cuando el documento nuevo usa la misma clave de Storage (p. ej. al renombrar solo tildes).
+        if (!options.keepStorageObject) {
+            const storagePath = toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name);
+            const { error: storageError } = await supabase.storage.from(BUCKET_NAME).remove([storagePath]);
+            if (storageError) throw storageError;
+        }
+        const { error: dbError } = await supabase.from('documents').delete().eq('id', fileRecord.id);
+        if (dbError) throw dbError;
         lastSyncTime = new Date().toISOString();
         return true;
     } catch (err) {
         lastSyncError = err.message;
+        console.warn(`☁️ [Aviso Nube] No se pudo retirar "${fileRecord.name}" de la nube: ${err.message}`);
         return false;
     }
 }
@@ -335,6 +342,7 @@ function getCloudStatus() {
 }
 
 module.exports = {
+    toSafeStorageKey,
     getSupabase,
     reloadSupabaseClient,
     updateEnvCredentials,

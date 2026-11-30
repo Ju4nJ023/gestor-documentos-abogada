@@ -39,6 +39,7 @@ const {
     deleteFileFromCloud,
     syncAllLocalToCloud,
     getCloudStatus,
+    toSafeStorageKey,
     updateEnvCredentials,
     validateSupabaseCredentials
 } = require('./cloudSync.cjs');
@@ -628,26 +629,41 @@ app.put('/api/files/:id/review', (req, res) => {
             throw error;
         }
 
-        // Sincronizar cambio con Supabase si está configurado
-        if (filePath !== newFullPath) {
-            deleteFileFromCloud({
-                id: req.params.id,
-                name: currentFilename,
-                caseName: prevMeta.caseName || oldRel.split(path.sep)[0],
-                subfolder: prevMeta.subfolder || 'Otros'
-            }).catch(error => {
-                console.error(`No se pudo retirar de la nube el documento anterior "${currentFilename}":`, error);
+        // Sincronizar cambio con Supabase si está configurado.
+        // Primero se retira lo anterior y DESPUÉS se sube lo nuevo, en orden: antes se hacían a la vez
+        // y, si la clave de Storage coincidía (p. ej. al cambiar solo tildes), el borrado podía eliminar el archivo recién subido.
+        if (hasSupabaseConfig()) {
+            const oldCaseName = prevMeta.caseName || oldRel.split(path.sep)[0];
+            const oldSubfolder = prevMeta.subfolder || 'Otros';
+            const sameStorageKey = toSafeStorageKey(oldCaseName, oldSubfolder, currentFilename)
+                === toSafeStorageKey(targetCase, targetSubfolder, targetFilename);
+            const stats = fs.statSync(newFullPath);
+            const cloudRecord = {
+                ...updatedEntry,
+                name: targetFilename,
+                fullPath: newFullPath,
+                size: (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
+            };
+            (async () => {
+                if (filePath !== newFullPath) {
+                    const removed = await deleteFileFromCloud({
+                        id: req.params.id,
+                        name: currentFilename,
+                        caseName: oldCaseName,
+                        subfolder: oldSubfolder
+                    }, { keepStorageObject: sameStorageKey });
+                    if (!removed) {
+                        console.warn(`☁️ El documento anterior "${currentFilename}" sigue en la nube; revisa el estado de sincronización.`);
+                    }
+                }
+                const synced = await syncFileToCloud(cloudRecord);
+                if (!synced) {
+                    console.warn(`☁️ "${targetFilename}" no se pudo sincronizar con la nube; revisa el estado de sincronización.`);
+                }
+            })().catch(error => {
+                console.error(`Error inesperado al sincronizar "${targetFilename}" con la nube:`, error);
             });
         }
-        const stats = fs.statSync(newFullPath);
-        syncFileToCloud({
-            ...updatedEntry,
-            name: targetFilename,
-            fullPath: newFullPath,
-            size: (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
-        }).catch(error => {
-            console.error(`No se pudo sincronizar "${targetFilename}" con la nube:`, error);
-        });
 
         res.json({
             success: true,
@@ -699,14 +715,20 @@ app.delete('/api/files/:id', (req, res) => {
         }
 
         // Eliminar también de la nube si estaba sincronizado
-        deleteFileFromCloud({
-            id: req.params.id,
-            name: path.basename(filePath),
-            caseName: prevMeta.caseName || oldParts[0] || 'General',
-            subfolder: prevMeta.subfolder || oldParts[1] || 'Otros'
-        }).catch(error => {
-            console.error(`No se pudo retirar "${path.basename(filePath)}" de la nube:`, error);
-        });
+        if (hasSupabaseConfig()) {
+            deleteFileFromCloud({
+                id: req.params.id,
+                name: path.basename(filePath),
+                caseName: prevMeta.caseName || oldParts[0] || 'General',
+                subfolder: prevMeta.subfolder || oldParts[1] || 'Otros'
+            }).then(removed => {
+                if (!removed) {
+                    console.warn(`☁️ "${path.basename(filePath)}" sigue en la nube; revisa el estado de sincronización.`);
+                }
+            }).catch(error => {
+                console.error(`No se pudo retirar "${path.basename(filePath)}" de la nube:`, error);
+            });
+        }
 
         console.log(`🗑️  [Papelera de Seguridad] Archivo movido a: ${trashPath}`);
         res.json({ success: true, message: 'Archivo enviado a la Papelera de Seguridad (.Papelera)' });
