@@ -1,10 +1,10 @@
 .auto-uploader {
   width: 100%;
-  border: 2px dashed rgba(99, 102, 241, 0.35);
+  border: 1px dashed rgba(56, 189, 248, 0.4);
   border-radius: var(--radius-lg, 12px);
   padding: 24px 20px;
   text-align: center;
-  background: linear-gradient(135deg, rgba(30, 41, 59, 0.5), rgba(15, 23, 42, 0.6));
+  background: linear-gradient(135deg, rgba(30, 41, 59, 0.72), rgba(15, 23, 42, 0.82));
   backdrop-filter: blur(12px);
   cursor: pointer;
   transition: all 0.25s ease;
@@ -12,15 +12,15 @@
 }
 
 .auto-uploader:hover, .auto-uploader.drag-over {
-  border-color: #6366f1;
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(15, 23, 42, 0.8));
-  box-shadow: 0 4px 20px rgba(99, 102, 241, 0.15);
+  border-color: #38bdf8;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(15, 23, 42, 0.86));
+  box-shadow: 0 4px 20px rgba(56, 189, 248, 0.14);
   transform: translateY(-1px);
 }
 
 .auto-uploader.active {
   border-style: solid;
-  border-color: #6366f1;
+  border-color: #38bdf8;
   background: rgba(30, 41, 59, 0.8);
   cursor: default;
 }
@@ -33,7 +33,7 @@
 }
 
 .upload-icon {
-  color: #818cf8;
+  color: #38bdf8;
   flex-shrink: 0;
 }
 

@@ -112,9 +112,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               display: 'inline-flex',
               alignItems: 'center',
               gap: '4px',
-              background: 'rgba(59, 130, 246, 0.18)',
-              border: '1px solid rgba(59, 130, 246, 0.4)',
-              color: '#60a5fa',
+              background: 'rgba(56, 189, 248, 0.16)',
+              border: '1px solid rgba(56, 189, 248, 0.4)',
+              color: '#7dd3fc',
               borderRadius: '6px',
               padding: '3px 8px',
               fontSize: '0.72rem',
@@ -139,7 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 minWidth: 0,
                 padding: '6px 8px',
                 borderRadius: '6px',
-                border: '1px solid rgba(59, 130, 246, 0.5)',
+                border: '1px solid rgba(56, 189, 248, 0.5)',
                 background: 'rgba(15, 23, 42, 0.9)',
                 color: '#f8fafc',
                 fontSize: '0.8rem'
@@ -149,7 +149,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="submit"
               title="Guardar caso"
               style={{
-                background: '#2563eb',
+                background: '#0284c7',
                 border: 'none',
                 color: '#fff',
                 borderRadius: '6px',

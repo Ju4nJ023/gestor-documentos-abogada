@@ -1,8 +1,10 @@
 -- ============================================================================
--- SCRIPT DE CONFIGURACIÓN DE SUPABASE PARA LEXVAULT (HÍBRIDO PC + NUBE)
+-- CONFIGURACIÓN PRIVADA DE SUPABASE PARA LEXVAULT
 -- Instrucciones:
 -- 1. Entra en https://supabase.com -> Tu Proyecto -> SQL Editor
 -- 2. Pega todo este código y pulsa "Run" (Ejecutar)
+-- 3. Este script bloquea el acceso anonimo/publico. La sincronizacion actual
+--    con una clave anon no funcionara hasta configurar autenticacion privada.
 -- ============================================================================
 
 -- 1. Tabla de Expedientes / Casos
@@ -31,39 +33,29 @@ CREATE TABLE IF NOT EXISTS public.documents (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 3. Habilitar permisos y políticas de acceso para la aplicación
-GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.cases TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.documents TO anon, authenticated, service_role;
+-- 3. Revocar acceso público y conservar privilegios solo para service_role.
+--    LexVault no debe usar service_role desde el cliente ni desde una app local compartida.
+GRANT USAGE ON SCHEMA public TO service_role;
+REVOKE ALL ON TABLE public.cases FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.documents FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.cases TO service_role;
+GRANT ALL ON TABLE public.documents TO service_role;
 
 ALTER TABLE public.cases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
 
+-- Eliminar las políticas abiertas que instalaban versiones anteriores del script.
 DROP POLICY IF EXISTS "Acceso completo a cases" ON public.cases;
-CREATE POLICY "Acceso completo a cases" ON public.cases
-    FOR ALL TO public USING (true) WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Acceso completo a documents" ON public.documents;
-CREATE POLICY "Acceso completo a documents" ON public.documents
-    FOR ALL TO public USING (true) WITH CHECK (true);
 
--- 4. Crear Bucket de Almacenamiento para los PDFs, Words y Pruebas
+-- 4. Crear un bucket privado para archivos jurídicos.
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('lexvault-files', 'lexvault-files', true)
-ON CONFLICT (id) DO UPDATE SET public = true;
+VALUES ('lexvault-files', 'lexvault-files', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
 
+-- Eliminar las políticas de acceso anonimo de versiones anteriores.
+-- No se crean políticas nuevas: RLS deniega el acceso a anon/authenticated.
 DROP POLICY IF EXISTS "Acceso publico lectura lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso publico lectura lexvault-files" ON storage.objects
-    FOR SELECT USING (bucket_id = 'lexvault-files');
-
 DROP POLICY IF EXISTS "Acceso subida lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso subida lexvault-files" ON storage.objects
-    FOR INSERT WITH CHECK (bucket_id = 'lexvault-files');
-
 DROP POLICY IF EXISTS "Acceso actualizacion lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso actualizacion lexvault-files" ON storage.objects
-    FOR UPDATE USING (bucket_id = 'lexvault-files');
-
 DROP POLICY IF EXISTS "Acceso borrado lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso borrado lexvault-files" ON storage.objects
-    FOR DELETE USING (bucket_id = 'lexvault-files');

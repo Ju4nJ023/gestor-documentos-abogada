@@ -63,9 +63,9 @@ function reloadSupabaseClient() {
 }
 
 /**
- * Guarda las credenciales de Supabase y contraseña en el archivo .env local de forma segura
+ * Guarda las credenciales de Supabase en el archivo .env local
  */
-function updateEnvCredentials({ supabaseUrl, supabaseKey, appPassword }) {
+function updateEnvCredentials({ supabaseUrl, supabaseKey }) {
     let envContent = '';
     if (fs.existsSync(PROJECT_ENV_PATH)) {
         envContent = fs.readFileSync(PROJECT_ENV_PATH, 'utf-8');
@@ -93,11 +93,6 @@ function updateEnvCredentials({ supabaseUrl, supabaseKey, appPassword }) {
         process.env.SUPABASE_KEY = supabaseKey.trim();
         process.env.VITE_SUPABASE_ANON_KEY = supabaseKey.trim();
     }
-    if (appPassword !== undefined) {
-        envContent = setOrUpdateVar(envContent, 'VITE_APP_PASSWORD', appPassword);
-        process.env.VITE_APP_PASSWORD = appPassword.trim();
-    }
-
     fs.writeFileSync(PROJECT_ENV_PATH, envContent, 'utf-8');
     reloadSupabaseClient();
 }
@@ -243,25 +238,51 @@ async function deleteFileFromCloud(fileRecord) {
 /**
  * Sincroniza todos los expedientes y documentos locales hacia Supabase
  */
-async function syncAllLocalToCloud(filesList = [], casesList = []) {
+async function syncAllLocalToCloud(filesList = [], casesList = [], syncOperations = {}) {
     const supabase = getSupabase();
     if (!supabase || isSyncing) return { synced: false, reason: 'No configurado o ya sincronizando' };
 
     isSyncing = true;
     let syncedCount = 0;
+    const failures = [];
+    const syncCase = syncOperations.syncCase || syncCaseToCloud;
+    const syncFile = syncOperations.syncFile || syncFileToCloud;
     try {
         for (const caseName of casesList) {
-            await syncCaseToCloud(caseName);
+            if (!await syncCase(caseName)) {
+                failures.push({ type: 'case', name: caseName });
+            }
         }
         for (const file of filesList) {
-            const ok = await syncFileToCloud(file);
+            const ok = await syncFile(file);
             if (ok) syncedCount++;
+            else failures.push({ type: 'file', name: file.name || 'Documento sin nombre' });
         }
+
+        if (failures.length > 0) {
+            const error = `Sincronización incompleta: ${failures.length} de ${casesList.length + filesList.length} elementos no se pudieron sincronizar.`;
+            lastSyncError = error;
+            return {
+                synced: false,
+                count: syncedCount,
+                failedCount: failures.length,
+                failures,
+                error
+            };
+        }
+
         lastSyncTime = new Date().toISOString();
-        return { synced: true, count: syncedCount, lastSyncTime };
+        lastSyncError = null;
+        return { synced: true, count: syncedCount, failedCount: 0, lastSyncTime };
     } catch (err) {
         lastSyncError = err.message;
-        return { synced: false, error: err.message };
+        return {
+            synced: false,
+            count: syncedCount,
+            failedCount: failures.length + 1,
+            failures,
+            error: err.message
+        };
     } finally {
         isSyncing = false;
     }
@@ -272,11 +293,9 @@ async function syncAllLocalToCloud(filesList = [], casesList = []) {
  */
 function getCloudStatus() {
     const url = getSecret('SUPABASE_URL') || getSecret('VITE_SUPABASE_URL');
-    const password = getSecret('VITE_APP_PASSWORD');
     return {
         configured: hasSupabaseConfig(),
         supabaseUrl: url || '',
-        hasPassword: Boolean(password && password.length > 0),
         isSyncing,
         lastSyncTime,
         lastSyncError

@@ -1,7 +1,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { FileData, FileType } from '../data/mockFiles';
+import { apiFetch } from './apiClient';
 
-const LOCAL_API = 'http://localhost:3001';
+const LOCAL_API = '';
 const BUCKET_NAME = 'lexvault-files';
 
 const LS_SUPABASE_URL = 'lexvault_supabase_url';
@@ -86,9 +87,24 @@ function mapSupabaseRowToFileData(row: any): FileData {
   };
 }
 
-const isLocalhostHost =
+const hasSameOriginApi = typeof window !== 'undefined';
+const isLocalDevelopmentApp =
   typeof window !== 'undefined' &&
-  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  (import.meta.env.DEV || window.location.port === '5173' || window.location.port === '3001');
+
+function ensureLocalApiAvailable() {
+  if (isLocalDevelopmentApp) {
+    throw new Error('No se pudo conectar con el servidor local de LexVault. No se consultará Supabase como alternativa desde la red local.');
+  }
+}
+
+class ApiAuthenticationError extends Error {}
+
+function throwIfAuthenticationFailed(response: Response) {
+  if (response.status === 401 || response.status === 403) {
+    throw new ApiAuthenticationError('Inicia sesión para consultar o modificar documentos.');
+  }
+}
 
 /**
  * Obtiene la lista de documentos probando primero el Robot Local (si estamos en el PC)
@@ -96,16 +112,17 @@ const isLocalhostHost =
  */
 export async function fetchFilesUnified(): Promise<UnifiedFilesResult> {
   // 1. Si estamos en localhost, intentar hablar con el Robot local
-  if (isLocalhostHost) {
+  if (hasSameOriginApi) {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 2200);
       const [filesRes, statusRes] = await Promise.all([
-        fetch(`${LOCAL_API}/api/files`, { signal: controller.signal }),
-        fetch(`${LOCAL_API}/api/status`, { signal: controller.signal }).catch(() => null)
+        apiFetch(`${LOCAL_API}/api/files`, { signal: controller.signal }),
+        apiFetch(`${LOCAL_API}/api/status`, { signal: controller.signal }).catch(() => null)
       ]);
       clearTimeout(timeout);
 
+      throwIfAuthenticationFailed(filesRes);
       if (filesRes.ok) {
         const files = await filesRes.json();
         let cloudConfigured = getFrontendSupabaseCredentials().isConfigured;
@@ -128,11 +145,13 @@ export async function fetchFilesUnified(): Promise<UnifiedFilesResult> {
           lastSyncTime
         };
       }
-    } catch (_) {
+    } catch (error) {
+      if (error instanceof ApiAuthenticationError) throw error;
       // Si el robot local está apagado, pasamos automáticamente a leer de Supabase Nube
     }
   }
 
+  ensureLocalApiAvailable();
   // 2. Modo Nube (Supabase directo desde Vercel, móvil o cuando el Robot PC está apagado)
   const supabase = getSupabaseBrowserClient();
   if (supabase) {
@@ -160,16 +179,20 @@ export async function fetchFilesUnified(): Promise<UnifiedFilesResult> {
  * Obtiene la lista de carpetas de casos (Local o Nube)
  */
 export async function fetchCasesUnified(): Promise<string[]> {
-  if (isLocalhostHost) {
+  if (hasSameOriginApi) {
     try {
-      const res = await fetch(`${LOCAL_API}/api/cases`);
+      const res = await apiFetch(`${LOCAL_API}/api/cases`);
+      throwIfAuthenticationFailed(res);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) return data;
       }
-    } catch (_) {}
+    } catch (error) {
+      if (error instanceof ApiAuthenticationError) throw error;
+    }
   }
 
+  ensureLocalApiAvailable();
   const supabase = getSupabaseBrowserClient();
   if (supabase) {
     const { data } = await supabase.from('cases').select('name').order('name');
@@ -185,20 +208,24 @@ export async function createCaseUnified(rawCaseName: string): Promise<string> {
   const clean = rawCaseName.replace(/[<>:"/\\|?*]/g, '').trim();
   const finalCaseName = /^caso\s+/i.test(clean) ? clean : `Caso ${clean}`;
 
-  if (isLocalhostHost) {
+  if (hasSameOriginApi) {
     try {
-      const res = await fetch(`${LOCAL_API}/api/cases`, {
+      const res = await apiFetch(`${LOCAL_API}/api/cases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ caseName: finalCaseName })
       });
+      throwIfAuthenticationFailed(res);
       if (res.ok) {
         const data = await res.json();
         return data.caseName || finalCaseName;
       }
-    } catch (_) {}
+    } catch (error) {
+      if (error instanceof ApiAuthenticationError) throw error;
+    }
   }
 
+  ensureLocalApiAvailable();
   const supabase = getSupabaseBrowserClient();
   if (supabase) {
     await supabase.from('cases').upsert({ name: finalCaseName }, { onConflict: 'name' });
@@ -213,19 +240,23 @@ export async function reviewFileUnified(
   fileId: string,
   payload: { newName: string; caseName: string; subfolder: string; status: 'reviewed' | 'needs_review' }
 ) {
-  if (isLocalhostHost) {
+  if (hasSameOriginApi) {
     try {
-      const response = await fetch(`${LOCAL_API}/api/files/${fileId}/review`, {
+      const response = await apiFetch(`${LOCAL_API}/api/files/${fileId}/review`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      throwIfAuthenticationFailed(response);
       if (response.ok) {
         return await response.json();
       }
-    } catch (_) {}
+    } catch (error) {
+      if (error instanceof ApiAuthenticationError) throw error;
+    }
   }
 
+  ensureLocalApiAvailable();
   const supabase = getSupabaseBrowserClient();
   if (supabase) {
     await supabase.from('cases').upsert({ name: payload.caseName }, { onConflict: 'name' });
@@ -261,15 +292,19 @@ export async function reviewFileUnified(
  * Elimina un archivo (Papelera local si está en PC, o borrado en Supabase si está en Nube)
  */
 export async function deleteFileUnified(file: FileData) {
-  if (isLocalhostHost) {
+  if (hasSameOriginApi) {
     try {
-      const response = await fetch(`${LOCAL_API}/api/files/${file.id}`, {
+      const response = await apiFetch(`${LOCAL_API}/api/files/${file.id}`, {
         method: 'DELETE'
       });
+      throwIfAuthenticationFailed(response);
       if (response.ok) return true;
-    } catch (_) {}
+    } catch (error) {
+      if (error instanceof ApiAuthenticationError) throw error;
+    }
   }
 
+  ensureLocalApiAvailable();
   const supabase = getSupabaseBrowserClient();
   if (supabase) {
     if (file.storagePath) {
@@ -288,18 +323,22 @@ export async function deleteFileUnified(file: FileData) {
  * o los sube directamente a Supabase Storage si se está usando desde fuera (Vercel/Móvil).
  */
 export async function uploadFilesUnified(fileList: FileList) {
-  if (isLocalhostHost) {
+  if (hasSameOriginApi) {
     try {
       const formData = new FormData();
       Array.from(fileList).forEach(file => formData.append('files', file));
-      const response = await fetch(`${LOCAL_API}/api/upload`, {
+      const response = await apiFetch(`${LOCAL_API}/api/upload`, {
         method: 'POST',
         body: formData
       });
+      throwIfAuthenticationFailed(response);
       if (response.ok) return await response.json();
-    } catch (_) {}
+    } catch (error) {
+      if (error instanceof ApiAuthenticationError) throw error;
+    }
   }
 
+  ensureLocalApiAvailable();
   const supabase = getSupabaseBrowserClient();
   if (!supabase) {
     throw new Error('Para subir archivos desde fuera de la oficina, configura primero la conexión a Supabase.');
@@ -312,6 +351,8 @@ export async function uploadFilesUnified(fileList: FileList) {
         ? 'pdf'
         : ['doc', 'docx'].includes(ext)
         ? 'word'
+        : ['txt', 'text', 'md', 'rtf'].includes(ext)
+        ? 'text'
         : ['mp4', 'mov', 'avi'].includes(ext)
         ? 'video'
         : ['mp3', 'wav', 'm4a'].includes(ext)

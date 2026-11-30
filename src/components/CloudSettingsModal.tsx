@@ -1,16 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { Cloud, CheckCircle2, Copy, Check, RefreshCw, Lock, Database, X, ExternalLink } from 'lucide-react';
+import { Cloud, CheckCircle2, Copy, Check, RefreshCw, Database, X, ExternalLink } from 'lucide-react';
 import {
   getFrontendSupabaseCredentials,
   saveFrontendSupabaseCredentials
 } from '../services/cloudClient';
+import { MiNubeConnectionStatus } from './MiNubeConnectionStatus';
+import { apiFetch } from '../services/apiClient';
 
 interface CloudSettingsModalProps {
   onClose: () => void;
   onConfigSaved: () => void;
 }
 
-const DEFAULT_SQL = `-- 1. Tabla de Expedientes / Casos
+const DEFAULT_SQL = `-- Configuracion privada de Supabase para LexVault.
+-- El acceso anonimo queda bloqueado; la sincronizacion requiere autenticacion privada.
+-- 1. Tabla de Expedientes / Casos
 CREATE TABLE IF NOT EXISTS public.cases (
     name TEXT PRIMARY KEY,
     created_at TIMESTAMPTZ DEFAULT NOW()
@@ -36,31 +40,28 @@ CREATE TABLE IF NOT EXISTS public.documents (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.cases TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.documents TO anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA public TO service_role;
+REVOKE ALL ON TABLE public.cases FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.documents FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.cases TO service_role;
+GRANT ALL ON TABLE public.documents TO service_role;
 
 ALTER TABLE public.cases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Acceso completo a cases" ON public.cases;
-CREATE POLICY "Acceso completo a cases" ON public.cases FOR ALL TO public USING (true) WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Acceso completo a documents" ON public.documents;
-CREATE POLICY "Acceso completo a documents" ON public.documents FOR ALL TO public USING (true) WITH CHECK (true);
 
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('lexvault-files', 'lexvault-files', true)
-ON CONFLICT (id) DO UPDATE SET public = true;
+VALUES ('lexvault-files', 'lexvault-files', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
 
 DROP POLICY IF EXISTS "Acceso publico lectura lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso publico lectura lexvault-files" ON storage.objects FOR SELECT USING (bucket_id = 'lexvault-files');
 DROP POLICY IF EXISTS "Acceso subida lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso subida lexvault-files" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'lexvault-files');
 DROP POLICY IF EXISTS "Acceso actualizacion lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso actualizacion lexvault-files" ON storage.objects FOR UPDATE USING (bucket_id = 'lexvault-files');
 DROP POLICY IF EXISTS "Acceso borrado lexvault-files" ON storage.objects;
-CREATE POLICY "Acceso borrado lexvault-files" ON storage.objects FOR DELETE USING (bucket_id = 'lexvault-files');`;
+-- No se crean políticas de acceso: RLS deniega anon/authenticated.
+`;
 
 export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
   onClose,
@@ -69,7 +70,6 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
   const existing = getFrontendSupabaseCredentials();
   const [supabaseUrl, setSupabaseUrl] = useState(existing.url);
   const [supabaseKey, setSupabaseKey] = useState(existing.key);
-  const [appPassword, setAppPassword] = useState('');
   const [sqlScript, setSqlScript] = useState(DEFAULT_SQL);
   const [copiedSql, setCopiedSql] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -79,7 +79,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
   const [showSql, setShowSql] = useState(false);
 
   useEffect(() => {
-    fetch('http://localhost:3001/api/cloud/status')
+    apiFetch('/api/cloud/status')
       .then(res => res.json())
       .then(data => {
         if (data.supabaseUrl && !supabaseUrl) {
@@ -105,32 +105,27 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
     setStatusMsg(null);
 
     try {
-      saveFrontendSupabaseCredentials(supabaseUrl, supabaseKey);
-      if (appPassword.trim()) {
-        localStorage.setItem('lexvault_custom_password', appPassword.trim());
-      }
-
-      // Si el Robot local está encendido, guardar también en el archivo .env del ordenador y sincronizar
-      try {
-        const res = await fetch('http://localhost:3001/api/cloud/config', {
+      if (import.meta.env.DEV) {
+        const res = await apiFetch('/api/cloud/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             supabaseUrl: supabaseUrl.trim(),
-            supabaseKey: supabaseKey.trim(),
-            appPassword: appPassword.trim() || undefined
+            supabaseKey: supabaseKey.trim()
           })
         });
-        if (res.ok) {
-          const data = await res.json();
-          const count = data.syncResult?.count ?? 0;
-          setStatusMsg(
-            `¡Guardado en .env local y conectado! (${count} documentos sincronizados con la nube)`
-          );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'No se pudo guardar la configuración en el servidor local.');
+        if (data.syncResult?.synced) {
+          setStatusMsg(`¡Guardado en .env local y conectado! (${data.syncResult.count} documentos sincronizados con la nube)`);
         } else {
-          setStatusMsg('Credenciales guardadas en el navegador.');
+          setStatusMsg('Credenciales guardadas en el servidor local; no se completó la sincronización.');
+          if (data.syncResult?.error || data.syncResult?.reason) {
+            setErrorMsg(data.syncResult.error || data.syncResult.reason);
+          }
         }
-      } catch (_) {
+      } else {
+        saveFrontendSupabaseCredentials(supabaseUrl, supabaseKey);
         setStatusMsg('Credenciales de nube guardadas en este dispositivo.');
       }
 
@@ -147,10 +142,11 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const res = await fetch('http://localhost:3001/api/cloud/sync', {
+      const res = await apiFetch('/api/cloud/sync', {
         method: 'POST'
       });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo iniciar la sincronización.');
       if (data.syncResult?.synced) {
         setStatusMsg(`Sincronización completada: ${data.syncResult.count} documentos subidos a Supabase.`);
         onConfigSaved();
@@ -158,7 +154,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
         setErrorMsg(data.syncResult?.error || data.syncResult?.reason || 'No se pudo sincronizar');
       }
     } catch (err: any) {
-      setErrorMsg('El Robot del PC debe estar encendido para subir los archivos locales a la nube.');
+      setErrorMsg(err.message || 'El Robot del PC debe estar encendido para subir los archivos locales a la nube.');
     } finally {
       setIsSyncing(false);
     }
@@ -175,7 +171,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
           maxHeight: '90vh',
           overflowY: 'auto',
           background: '#0f172a',
-          border: '1px solid rgba(59, 130, 246, 0.35)',
+          border: '1px solid rgba(56, 189, 248, 0.28)',
           borderRadius: '16px',
           padding: '24px',
           color: '#f8fafc'
@@ -183,7 +179,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Cloud size={26} style={{ color: '#60a5fa' }} />
+            <Cloud size={26} style={{ color: '#38bdf8' }} />
             <div>
               <h3 style={{ margin: 0, fontSize: '1.2rem' }}>Sincronización Híbrida PC + Nube (Supabase)</h3>
               <span style={{ fontSize: '0.82rem', color: '#94a3b8' }}>
@@ -195,6 +191,8 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
             <X size={22} />
           </button>
         </div>
+
+        <MiNubeConnectionStatus />
 
         {/* Paso 1: Script SQL */}
         <div
@@ -219,7 +217,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  background: copiedSql ? '#16a34a' : '#2563eb',
+                  background: copiedSql ? '#16a34a' : '#0284c7',
                   color: '#fff',
                   border: 'none',
                   borderRadius: '8px',
@@ -251,7 +249,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
           </div>
           <p style={{ margin: '8px 0 0 0', fontSize: '0.82rem', color: '#cbd5e1', lineHeight: 1.5 }}>
             Crea un proyecto gratis en{' '}
-            <a href="https://supabase.com" target="_blank" rel="noreferrer" style={{ color: '#60a5fa', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+            <a href="https://supabase.com" target="_blank" rel="noreferrer" style={{ color: '#38bdf8', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
               supabase.com <ExternalLink size={12} />
             </a>
             , entra en <strong>SQL Editor</strong>, pega este script y pulsa <strong>Run</strong>.
@@ -300,7 +298,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
 
           <div style={{ marginBottom: '14px' }}>
             <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px', color: '#e2e8f0' }}>
-              API Key de Supabase (Settings → API → anon public o service_role)
+              Clave pública anon de Supabase (no uses service_role)
             </label>
             <input
               type="password"
@@ -319,27 +317,9 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
             />
           </div>
 
-          <div style={{ marginBottom: '18px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', fontWeight: 600, marginBottom: '6px', color: '#e2e8f0' }}>
-              <Lock size={14} style={{ color: '#fbbf24' }} />
-              Contraseña de Acceso a la Web (Opcional, protege la entrada con clave)
-            </label>
-            <input
-              type="text"
-              value={appPassword}
-              onChange={e => setAppPassword(e.target.value)}
-              placeholder="Dejar en blanco si no quieres pedir contraseña al entrar..."
-              style={{
-                width: '100%',
-                padding: '10px 12px',
-                borderRadius: '8px',
-                border: '1px solid rgba(148, 163, 184, 0.3)',
-                background: '#1e293b',
-                color: '#f8fafc',
-                fontSize: '0.9rem'
-              }}
-            />
-          </div>
+          <p style={{ margin: '-4px 0 18px', color: '#fbbf24', fontSize: '0.8rem' }}>
+            El SQL mantiene las tablas y el bucket privados y bloquea el acceso anon. La sincronización actual con clave anon quedará desactivada hasta configurar autenticación privada. No uses service_role en esta aplicación.
+          </p>
 
           {statusMsg && (
             <div style={{ background: 'rgba(22, 163, 74, 0.2)', border: '1px solid #22c55e', color: '#4ade80', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '0.86rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -363,9 +343,9 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '8px',
-                background: 'rgba(59, 130, 246, 0.15)',
-                border: '1px solid rgba(59, 130, 246, 0.4)',
-                color: '#60a5fa',
+                background: 'rgba(56, 189, 248, 0.16)',
+                border: '1px solid rgba(56, 189, 248, 0.4)',
+                color: '#7dd3fc',
                 padding: '10px 16px',
                 borderRadius: '8px',
                 fontWeight: 600,
@@ -380,7 +360,7 @@ export const CloudSettingsModal: React.FC<CloudSettingsModalProps> = ({
               type="submit"
               disabled={isSaving}
               style={{
-                background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
+                background: 'linear-gradient(135deg, #38bdf8, #0284c7)',
                 color: '#fff',
                 border: 'none',
                 padding: '10px 22px',

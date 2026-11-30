@@ -18,6 +18,7 @@ export const FileCard: React.FC<FileCardProps> = ({ file, index, onView, onDelet
       case 'pdf': return <FileText className="file-icon pdf-icon" size={32} />;
       case 'video': return <Video className="file-icon video-icon" size={32} />;
       case 'word': return <FileText className="file-icon word-icon" size={32} />;
+      case 'text': return <FileText className="file-icon text-icon" size={32} />;
       case 'image': return <FileImage className="file-icon image-icon" size={32} />;
       case 'audio': return <FileAudio className="file-icon audio-icon" size={32} />;
       default: return <File className="file-icon default-icon" size={32} />;

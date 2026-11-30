@@ -7,10 +7,10 @@ import { FileGrid } from './components/FileGrid';
 import { FileViewerModal } from './components/FileViewerModal';
 import { AutoUploader } from './components/AutoUploader';
 import { CloudSettingsModal } from './components/CloudSettingsModal';
-import { LoginGate } from './components/LoginGate';
+import { LocalSessionGate } from './components/LocalSessionGate';
 import { fetchFilesUnified, deleteFileUnified } from './services/cloudClient';
 import type { FileData, FileType } from './data/mockFiles';
-import { RefreshCcw, AlertTriangle, ChevronUp, ChevronDown } from 'lucide-react';
+import { RefreshCcw, AlertTriangle, ChevronUp, ChevronDown, Cloud } from 'lucide-react';
 
 function App() {
   const [files, setFiles] = useState<FileData[]>([]);
@@ -142,7 +142,7 @@ function App() {
   };
 
   return (
-    <LoginGate>
+    <LocalSessionGate>
       <div className="app-container">
         <Sidebar 
           files={files}
@@ -174,6 +174,26 @@ function App() {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <button
+                type="button"
+                onClick={() => setShowCloudModal(true)}
+                aria-label="Abrir configuración de nube y MiNube"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  color: '#7dd3fc',
+                  background: 'rgba(56, 189, 248, 0.16)',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
+                  borderRadius: '8px',
+                  padding: '7px 12px',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                <Cloud size={16} />
+                <span>MiNube</span>
+              </button>
               <div
                 className="status-indicator"
                 title="Agente 1 (Filtro) + Agente 2 (Caso y Fecha) + Agente 3 (Visión Fotos/Vídeos) + Agente 4 (Disco) ejecutándose en localhost:11434"
@@ -249,9 +269,8 @@ function App() {
           />
         )}
       </div>
-    </LoginGate>
+    </LocalSessionGate>
   );
 }
 
 export default App;
-

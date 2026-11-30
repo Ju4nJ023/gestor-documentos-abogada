@@ -15,12 +15,13 @@ const mammoth = require('mammoth');
 async function extractDocumentData(filePath, options = {}) {
     const maxPages = options.maxPages || 3;
     const maxChars = options.maxChars || 6000;
+    const fileName = options.fileName || path.basename(filePath);
 
     if (!fs.existsSync(filePath)) {
         throw new Error(`El archivo no existe: ${filePath}`);
     }
 
-    const ext = path.extname(filePath).toLowerCase();
+    const ext = path.extname(fileName).toLowerCase();
     let rawText = '';
     let totalPages = 1;
 
@@ -59,11 +60,11 @@ async function extractDocumentData(filePath, options = {}) {
     const truncatedText = cleanText.slice(0, maxChars);
 
     // --- FASE HÍBRIDA (Script puro): Extraer pistas rápidas con Regex ---
-    const hints = extractLegalHints(cleanText, path.basename(filePath));
+    const hints = extractLegalHints(cleanText, fileName);
 
     return {
         filePath,
-        fileName: path.basename(filePath),
+        fileName,
         extension: ext,
         totalPages,
         charCount: cleanText.length,

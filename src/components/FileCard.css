@@ -16,7 +16,7 @@
 .file-card:hover {
   transform: translateY(-4px);
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: rgba(56, 189, 248, 0.42);
 }
 
 .file-card.card-needs-review {
@@ -49,8 +49,8 @@
 
 .icon-container {
   padding: 10px;
-  border-radius: var(--radius-md);
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: rgba(56, 189, 248, 0.1);
+  clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
 }
 
 .file-icon { opacity: 0.9; }
@@ -212,5 +212,5 @@
 }
 
 .download-btn:hover {
-  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.4);
+  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.32);
 }

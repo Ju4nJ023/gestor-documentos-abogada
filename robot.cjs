@@ -1,10 +1,16 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { randomBytes } = require('node:crypto');
 const { execFile } = require('child_process');
 const express = require('express');
-const cors = require('cors');
 const multer = require('multer');
+const {
+    createSession,
+    csrfIsValid,
+    getSession,
+    setSessionCookie
+} = require('./authService.cjs');
 const {
     getSecret,
     isLocalPrivacyOnly,
@@ -18,7 +24,8 @@ const {
 } = require('./agents/orchestrator.cjs');
 const {
     ensureCaseFolderStructure,
-    executeMoveToCaseFolder
+    executeMoveToCaseFolder,
+    STANDARD_CASE_SUBFOLDERS
 } = require('./agents/folderExecutorAgent.cjs');
 const {
     ensureLocalOllamaRunning
@@ -34,6 +41,7 @@ const {
     getCloudStatus,
     updateEnvCredentials
 } = require('./cloudSync.cjs');
+const { checkMiNubeConnection } = require('./minubeClient.cjs');
 
 // Directorios de trabajo: Vigilar Descargas, Escritorio y Documentos (tanto local como OneDrive si existen)
 const homeDir = os.homedir();
@@ -51,7 +59,9 @@ const candidateWatchDirs = [
 const WATCH_DIRS = [...new Set(candidateWatchDirs)].filter(dir => fs.existsSync(dir));
 const WATCH_DIR = WATCH_DIRS[0] || path.join(homeDir, 'Downloads');
 const DEST_DIR = getSecret('DEST_DIR') || path.join(homeDir, 'Gestor_Casos');
-const METADATA_FILE = path.join(DEST_DIR, '.lexvault_metadata.json');
+const METADATA_FILE = process.env.LEXVAULT_METADATA_FILE || path.join(DEST_DIR, '.lexvault_metadata.json');
+const AUDIT_FILE = path.join(__dirname, '.lexvault-data', 'audit.jsonl');
+const SKIP_AUTOMATION = process.env.LEXVAULT_SKIP_AUTOMATION === 'true';
 
 // Asegurar directorios
 if (!fs.existsSync(DEST_DIR)) {
@@ -66,22 +76,85 @@ const delay = ms => new Promise(res => setTimeout(res, ms));
 
 // --- GESTIÓN DE METADATOS PERSISTENTES ---
 function loadMetadata() {
+    if (!fs.existsSync(METADATA_FILE)) return {};
+
+    let metadata;
     try {
-        if (fs.existsSync(METADATA_FILE)) {
-            const raw = fs.readFileSync(METADATA_FILE, 'utf-8');
-            return JSON.parse(raw);
-        }
-    } catch (err) {
-        console.error('⚠️ Error al leer .lexvault_metadata.json:', err.message);
+        metadata = JSON.parse(fs.readFileSync(METADATA_FILE, 'utf-8'));
+    } catch (error) {
+        throw new Error(`No se pudo leer .lexvault_metadata.json: ${error.message}`);
     }
-    return {};
+
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+        throw new Error('El archivo .lexvault_metadata.json no tiene el formato esperado.');
+    }
+    return metadata;
 }
 
 function saveMetadata(meta) {
+    const temporaryFile = `${METADATA_FILE}.${randomBytes(8).toString('hex')}.tmp`;
     try {
-        fs.writeFileSync(METADATA_FILE, JSON.stringify(meta, null, 2), 'utf-8');
-    } catch (err) {
-        console.error('⚠️ Error al guardar .lexvault_metadata.json:', err.message);
+        fs.writeFileSync(temporaryFile, JSON.stringify(meta, null, 2), { encoding: 'utf-8', flag: 'wx' });
+        fs.renameSync(temporaryFile, METADATA_FILE);
+    } catch (error) {
+        if (fs.existsSync(temporaryFile)) {
+            try {
+                fs.unlinkSync(temporaryFile);
+            } catch (cleanupError) {
+                console.error('No se pudo limpiar el archivo temporal de metadatos:', cleanupError);
+            }
+        }
+        throw new Error(`No se pudo guardar .lexvault_metadata.json: ${error.message}`);
+    }
+}
+
+function rollbackFileMove(sourcePath, destPath) {
+    if (fs.existsSync(sourcePath)) {
+        fs.rmSync(destPath, { force: true });
+        return;
+    }
+    try {
+        fs.renameSync(destPath, sourcePath);
+    } catch (error) {
+        if (error.code !== 'EXDEV') throw error;
+        fs.copyFileSync(destPath, sourcePath, fs.constants.COPYFILE_EXCL);
+        fs.unlinkSync(destPath);
+    }
+}
+
+function validateFolderSegment(value, label) {
+    if (typeof value !== 'string') {
+        const error = new Error(`${label} no es válido.`);
+        error.statusCode = 400;
+        throw error;
+    }
+    const segment = value.trim();
+    const reservedName = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+    if (
+        segment.length < 1
+        || segment.length > 100
+        || segment === '.'
+        || segment === '..'
+        || /[<>:"/\\|?*\u0000-\u001f]/.test(segment)
+        || /[. ]$/.test(segment)
+        || reservedName.test(segment)
+    ) {
+        const error = new Error(`${label} contiene caracteres o un nombre no permitido.`);
+        error.statusCode = 400;
+        throw error;
+    }
+    return segment;
+}
+
+function assertPathWithinRoot(rootPath, candidatePath) {
+    const relativePath = path.relative(rootPath, candidatePath);
+    if (
+        !relativePath
+        || relativePath === '..'
+        || relativePath.startsWith(`..${path.sep}`)
+        || path.isAbsolute(relativePath)
+    ) {
+        throw new Error('La ubicación de destino debe estar dentro de la carpeta de documentos.');
     }
 }
 
@@ -97,7 +170,7 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
     const analysis = await analyzeWithMultiAgentLocal(sourcePath, originalFilename, DEST_DIR);
 
     // Si viene del escaneo automático de carpetas y el Agente 1 determina que NO es jurídico, no tocarlo
-    if (options.onlyIfLegal && !analysis.isLegalDocument) {
+    if (analysis.isLegalDocument !== true) {
         console.log(`⏭️  [${analysis.method}] Ignorado "${originalFilename}": ${analysis.reviewReason}`);
         return false;
     }
@@ -117,6 +190,7 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
     console.log(`   🏷️  Nuevo nombre estandarizado: "${analysis.newName}"`);
 
     // Agente 4: Crear carpeta "<Caso> - <Fecha>", subcarpetas ('Demandas y Sentencias', 'Pruebas', etc.) y mover el archivo
+    const metadata = loadMetadata();
     const { moved, finalFilename, destPath } = await executeMoveToCaseFolder(
         sourcePath,
         DEST_DIR,
@@ -126,35 +200,45 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
     );
 
     if (moved) {
-        const metadata = loadMetadata();
         const relPath = path.relative(DEST_DIR, destPath);
-        const fileId = Buffer.from(destPath).toString('base64');
-        const stats = fs.statSync(destPath);
-        const metaEntry = {
-            id: fileId,
-            originalName: originalFilename,
-            newName: finalFilename,
-            caseName: analysis.casoName,
-            subfolder: analysis.subfolder,
-            type: analysis.type,
-            status: analysis.status,
-            confidence: analysis.confidence,
-            reviewReason: analysis.reviewReason,
-            summary: analysis.summary,
-            contentText: analysis.contentText || '',
-            date: analysis.date
-        };
-        metadata[relPath] = metaEntry;
-        saveMetadata(metadata);
+        const fileId = Buffer.from(destPath).toString('base64url');
+        try {
+            const stats = fs.statSync(destPath);
+            const metaEntry = {
+                id: fileId,
+                originalName: originalFilename,
+                newName: finalFilename,
+                caseName: analysis.casoName,
+                subfolder: analysis.subfolder,
+                type: analysis.type,
+                status: analysis.status,
+                confidence: analysis.confidence,
+                reviewReason: analysis.reviewReason,
+                summary: analysis.summary,
+                contentText: analysis.contentText || '',
+                date: analysis.date
+            };
+            metadata[relPath] = metaEntry;
+            saveMetadata(metadata);
 
-        // Solo sincroniza con la nube si PRIVACY_LOCAL_ONLY es false
-        if (hasSupabaseConfig()) {
-            syncFileToCloud({
-                ...metaEntry,
-                name: finalFilename,
-                fullPath: destPath,
-                size: (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
-            }).catch(() => {});
+            // Solo sincroniza con la nube si PRIVACY_LOCAL_ONLY es false
+            if (hasSupabaseConfig()) {
+                syncFileToCloud({
+                    ...metaEntry,
+                    name: finalFilename,
+                    fullPath: destPath,
+                    size: (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
+                }).catch(error => {
+                    console.error(`No se pudo sincronizar "${finalFilename}" con la nube:`, error);
+                });
+            }
+        } catch (error) {
+            try {
+                rollbackFileMove(sourcePath, destPath);
+            } catch (rollbackError) {
+                throw new Error(`${error.message} Además, no se pudo restaurar el archivo original: ${rollbackError.message}`);
+            }
+            throw error;
         }
     }
     return moved;
@@ -162,8 +246,62 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
 
 // --- SERVIDOR EXPRESS Y API REST ---
 const app = express();
-app.use(cors());
 app.use(express.json());
+
+app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+});
+
+app.get('/api/auth/session', (req, res) => {
+    let session = getSession(req);
+    if (!session) {
+        session = createSession();
+        setSessionCookie(res, session.sessionId, req.secure);
+    }
+    res.json({
+        authenticated: true,
+        user: session.user,
+        csrfToken: session.csrfToken
+    });
+});
+
+app.use('/api', (req, res, next) => {
+    const publicRoutes = new Set([
+        'GET /auth/session',
+        'GET /health'
+    ]);
+    if (publicRoutes.has(`${req.method} ${req.path}`)) return next();
+
+    const session = getSession(req);
+    if (!session) {
+        return res.status(401).json({ error: 'Inicia sesión para continuar.' });
+    }
+
+    req.authUser = session.user;
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+        const providedToken = req.get('X-CSRF-Token');
+        if (!csrfIsValid(session, providedToken)) {
+            return res.status(403).json({ error: 'Token de seguridad caducado. Recarga la página e inténtalo de nuevo.' });
+        }
+
+        res.on('finish', () => {
+            try {
+                fs.mkdirSync(path.dirname(AUDIT_FILE), { recursive: true });
+                fs.appendFileSync(AUDIT_FILE, `${JSON.stringify({
+                    at: new Date().toISOString(),
+                    userId: req.authUser.id,
+                    username: req.authUser.username,
+                    method: req.method,
+                    route: `${req.baseUrl}${req.route?.path || req.path}`,
+                    status: res.statusCode
+                })}\n`, { encoding: 'utf8', mode: 0o600 });
+            } catch (error) {
+                console.error('No se pudo guardar el registro de auditoría:', error);
+            }
+        });
+    }
+    next();
+});
 
 // Leer todos los archivos de Gestor_Casos
 function getAllFiles(dirPath, arrayOfFiles = []) {
@@ -190,6 +328,7 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
             let type = 'file';
             if (['.pdf'].includes(ext)) type = 'pdf';
             else if (['.doc', '.docx'].includes(ext)) type = 'word';
+            else if (['.txt', '.text', '.md', '.rtf'].includes(ext)) type = 'text';
             else if (['.mp4', '.avi', '.mov', '.mkv', '.wmv'].includes(ext)) type = 'video';
             else if (['.mp3', '.wav', '.m4a', '.ogg', '.aac'].includes(ext)) type = 'audio';
             else if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) type = 'image';
@@ -197,7 +336,7 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
             const meta = metadata[relativePath] || {};
 
             arrayOfFiles.push({
-                id: Buffer.from(fullPath).toString('base64'),
+                id: Buffer.from(fullPath).toString('base64url'),
                 fullPath: fullPath,
                 name: item,
                 originalName: meta.originalName || item,
@@ -222,7 +361,11 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
 app.get('/api/files', (req, res) => {
     try {
         const filesList = getAllFiles(DEST_DIR);
-        res.json(filesList);
+        res.json(filesList.map(file => {
+            const publicFile = { ...file };
+            delete publicFile.fullPath;
+            return publicFile;
+        }));
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -267,8 +410,32 @@ app.post('/api/cases', (req, res) => {
 // Helper para decodificar ID de archivo
 function resolveFilePath(fileId) {
     try {
-        const decoded = Buffer.from(fileId, 'base64').toString('utf-8');
-        if (fs.existsSync(decoded)) return decoded;
+        const decoded = Buffer.from(fileId, 'base64url').toString('utf-8');
+        const resolvedPath = path.resolve(decoded);
+        const resolvedRoot = path.resolve(DEST_DIR);
+        const relativePath = path.relative(resolvedRoot, resolvedPath);
+        if (
+            !relativePath
+            || relativePath === '..'
+            || relativePath.startsWith(`..${path.sep}`)
+            || path.isAbsolute(relativePath)
+        ) {
+            return null;
+        }
+
+        const realRoot = fs.realpathSync(resolvedRoot);
+        const realPath = fs.realpathSync(resolvedPath);
+        const realRelativePath = path.relative(realRoot, realPath);
+        if (
+            !realRelativePath
+            || realRelativePath === '..'
+            || realRelativePath.startsWith(`..${path.sep}`)
+            || path.isAbsolute(realRelativePath)
+            || !fs.statSync(realPath).isFile()
+        ) {
+            return null;
+        }
+        return realPath;
     } catch (_) {}
     return null;
 }
@@ -346,35 +513,53 @@ app.put('/api/files/:id/review', (req, res) => {
     }
 
     try {
-        const { newName, caseName, subfolder, status } = req.body;
+        const { newName, caseName, subfolder, status } = req.body || {};
+        const targetCase = validateFolderSegment(caseName, 'El nombre del caso');
+        const targetSubfolder = validateFolderSegment(subfolder, 'La carpeta');
+        if (!STANDARD_CASE_SUBFOLDERS.includes(targetSubfolder) && targetSubfolder !== 'Otros') {
+            return res.status(400).json({ error: 'La carpeta seleccionada no es una categoría admitida.' });
+        }
+        if (status !== undefined && !['reviewed', 'needs_review'].includes(status)) {
+            return res.status(400).json({ error: 'El estado del documento no es válido.' });
+        }
+
         const currentFilename = path.basename(filePath);
-        const targetFilename = newName && newName.trim() ? sanitizeFilename(path.basename(newName, path.extname(newName))) + path.extname(currentFilename) : currentFilename;
-        const targetCase = caseName && caseName.trim() ? caseName.trim() : 'Caso General';
-        const targetSubfolder = subfolder && subfolder.trim() ? subfolder.trim() : 'Otros';
+        let targetFilename = currentFilename;
+        if (newName !== undefined && newName !== null && newName !== '') {
+            if (
+                typeof newName !== 'string'
+                || newName.length > 180
+                || /[<>:"/\\|?*\u0000-\u001f]/.test(newName)
+                || /[. ]$/.test(newName)
+            ) {
+                return res.status(400).json({ error: 'El nombre del archivo contiene caracteres no permitidos.' });
+            }
+            const extension = path.extname(currentFilename);
+            const cleanBaseName = sanitizeFilename(path.basename(newName, path.extname(newName)));
+            if (!cleanBaseName || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleanBaseName)) {
+                return res.status(400).json({ error: 'El nombre del archivo no es válido.' });
+            }
+            targetFilename = `${cleanBaseName}${extension}`;
+        }
 
         const newCaseDir = path.join(DEST_DIR, targetCase);
         const newSubfolderDir = path.join(newCaseDir, targetSubfolder);
-
-        if (!fs.existsSync(newSubfolderDir)) {
-            fs.mkdirSync(newSubfolderDir, { recursive: true });
-        }
-
+        fs.mkdirSync(newSubfolderDir, { recursive: true });
         const newFullPath = path.join(newSubfolderDir, targetFilename);
+        const rootRealPath = fs.realpathSync(DEST_DIR);
+        const targetDirectoryRealPath = fs.realpathSync(newSubfolderDir);
+        assertPathWithinRoot(path.resolve(DEST_DIR), path.resolve(newFullPath));
+        assertPathWithinRoot(rootRealPath, targetDirectoryRealPath);
 
-        // Mover o renombrar si cambió la ruta o el nombre
-        if (filePath !== newFullPath) {
-            fs.renameSync(filePath, newFullPath);
+        if (filePath !== newFullPath && fs.existsSync(newFullPath)) {
+            return res.status(409).json({ error: 'Ya existe un documento con ese nombre en la carpeta seleccionada.' });
         }
 
-        // Actualizar metadatos
         const metadata = loadMetadata();
         const oldRel = path.relative(DEST_DIR, filePath);
         const newRel = path.relative(DEST_DIR, newFullPath);
-
         const prevMeta = metadata[oldRel] || {};
-        delete metadata[oldRel];
-
-        const newId = Buffer.from(newFullPath).toString('base64');
+        const newId = Buffer.from(newFullPath).toString('base64url');
         const updatedEntry = {
             ...prevMeta,
             id: newId,
@@ -385,8 +570,22 @@ app.put('/api/files/:id/review', (req, res) => {
             reviewReason: status === 'reviewed' ? 'Revisado y validado por la letrada' : (prevMeta.reviewReason || 'Pendiente de revisión'),
             date: prevMeta.date || getFormattedDate()
         };
+
+        if (filePath !== newFullPath) fs.renameSync(filePath, newFullPath);
+        delete metadata[oldRel];
         metadata[newRel] = updatedEntry;
-        saveMetadata(metadata);
+        try {
+            saveMetadata(metadata);
+        } catch (error) {
+            if (filePath !== newFullPath) {
+                try {
+                    rollbackFileMove(filePath, newFullPath);
+                } catch (rollbackError) {
+                    throw new Error(`${error.message} Además, no se pudo restaurar el archivo original: ${rollbackError.message}`);
+                }
+            }
+            throw error;
+        }
 
         // Sincronizar cambio con Supabase si está configurado
         if (filePath !== newFullPath) {
@@ -395,7 +594,9 @@ app.put('/api/files/:id/review', (req, res) => {
                 name: currentFilename,
                 caseName: prevMeta.caseName || oldRel.split(path.sep)[0],
                 subfolder: prevMeta.subfolder || 'Otros'
-            }).catch(() => {});
+            }).catch(error => {
+                console.error(`No se pudo retirar de la nube el documento anterior "${currentFilename}":`, error);
+            });
         }
         const stats = fs.statSync(newFullPath);
         syncFileToCloud({
@@ -403,7 +604,9 @@ app.put('/api/files/:id/review', (req, res) => {
             name: targetFilename,
             fullPath: newFullPath,
             size: (stats.size / (1024 * 1024)).toFixed(2) + ' MB'
-        }).catch(() => {});
+        }).catch(error => {
+            console.error(`No se pudo sincronizar "${targetFilename}" con la nube:`, error);
+        });
 
         res.json({
             success: true,
@@ -417,7 +620,7 @@ app.put('/api/files/:id/review', (req, res) => {
             }
         });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        res.status(Number.isInteger(err.statusCode) ? err.statusCode : 500).json({ error: err.message });
     }
 });
 
@@ -443,7 +646,16 @@ app.delete('/api/files/:id', (req, res) => {
 
         fs.renameSync(filePath, trashPath);
         delete metadata[rel];
-        saveMetadata(metadata);
+        try {
+            saveMetadata(metadata);
+        } catch (error) {
+            try {
+                rollbackFileMove(filePath, trashPath);
+            } catch (rollbackError) {
+                throw new Error(`${error.message} Además, no se pudo restaurar el archivo original: ${rollbackError.message}`);
+            }
+            throw error;
+        }
 
         // Eliminar también de la nube si estaba sincronizado
         deleteFileFromCloud({
@@ -451,7 +663,9 @@ app.delete('/api/files/:id', (req, res) => {
             name: path.basename(filePath),
             caseName: prevMeta.caseName || oldParts[0] || 'General',
             subfolder: prevMeta.subfolder || oldParts[1] || 'Otros'
-        }).catch(() => {});
+        }).catch(error => {
+            console.error(`No se pudo retirar "${path.basename(filePath)}" de la nube:`, error);
+        });
 
         console.log(`🗑️  [Papelera de Seguridad] Archivo movido a: ${trashPath}`);
         res.json({ success: true, message: 'Archivo enviado a la Papelera de Seguridad (.Papelera)' });
@@ -467,13 +681,36 @@ app.post('/api/upload', upload.array('files'), async (req, res) => {
             return res.status(400).json({ error: 'No se enviaron archivos' });
         }
 
-        const results = [];
+        const processed = [];
+        const skipped = [];
+        const failures = [];
         for (const file of req.files) {
-            await processAndMoveFile(file.path, file.originalname);
-            results.push({ originalName: file.originalname });
+            try {
+                const moved = await processAndMoveFile(file.path, file.originalname);
+                if (moved) processed.push({ originalName: file.originalname });
+                else skipped.push({ originalName: file.originalname });
+            } catch (error) {
+                failures.push({
+                    originalName: file.originalname,
+                    error: error instanceof Error ? error.message : 'No se pudo procesar el archivo.'
+                });
+            } finally {
+                if (fs.existsSync(file.path)) {
+                    try {
+                        fs.unlinkSync(file.path);
+                    } catch (error) {
+                        console.error(`No se pudo limpiar el archivo temporal de subida ${file.path}:`, error);
+                    }
+                }
+            }
         }
 
-        res.json({ success: true, processed: results });
+        res.status(failures.length > 0 ? 207 : 200).json({
+            success: failures.length === 0,
+            processed,
+            skipped,
+            failures
+        });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -481,7 +718,9 @@ app.post('/api/upload', upload.array('files'), async (req, res) => {
 
 // 8. Estado del Sistema Multi-Agente 100% Local (localhost:11434) y Privacidad RGPD
 app.get('/api/status', async (req, res) => {
-    const ollamaStatus = await ensureLocalOllamaRunning();
+    const ollamaStatus = SKIP_AUTOMATION
+        ? { online: false, models: [] }
+        : await ensureLocalOllamaRunning();
     const localCfg = getLocalAIConfig();
     res.json({
         online: true,
@@ -520,13 +759,35 @@ app.get('/api/cloud/status', (req, res) => {
     });
 });
 
+// Comprobar la conexión con MiNube sin exponer el token ni los nombres de archivos
+app.get('/api/minube/status', async (_req, res) => {
+    try {
+        const status = await checkMiNubeConnection(
+            getSecret('MINUBE_URL'),
+            getSecret('MINUBE_SYNC_TOKEN')
+        );
+        res.json(status);
+    } catch (err) {
+        const message = err instanceof Error ? err.message : 'No se pudo comprobar la conexión con MiNube.';
+        console.warn(`☁️ [MiNube] ${message}`);
+        res.status(502).json({
+            configured: true,
+            connected: false,
+            error: message
+        });
+    }
+});
+
 // 10. Guardar configuración de Supabase y Contraseña desde la Web en .env y sincronizar
 app.post('/api/cloud/config', async (req, res) => {
+    if (req.authUser.role !== 'admin') {
+        return res.status(403).json({ error: 'Solo el administrador puede cambiar la configuración de nube.' });
+    }
     try {
-        const { supabaseUrl, supabaseKey, appPassword } = req.body || {};
-        updateEnvCredentials({ supabaseUrl, supabaseKey, appPassword });
+        const { supabaseUrl, supabaseKey } = req.body || {};
+        updateEnvCredentials({ supabaseUrl, supabaseKey });
 
-        let syncResult = { synced: false };
+        let syncResult = { synced: false, reason: 'La nube no está configurada o el modo de privacidad local está activo.' };
         if (hasSupabaseConfig()) {
             const filesList = getAllFiles(DEST_DIR);
             const casesList = fs.readdirSync(DEST_DIR).filter(item => {
@@ -548,6 +809,9 @@ app.post('/api/cloud/config', async (req, res) => {
 
 // 11. Forzar sincronización completa de todos los archivos locales hacia Supabase
 app.post('/api/cloud/sync', async (req, res) => {
+    if (req.authUser.role !== 'admin') {
+        return res.status(403).json({ error: 'Solo el administrador puede iniciar una sincronización completa.' });
+    }
     try {
         const filesList = getAllFiles(DEST_DIR);
         const casesList = fs.readdirSync(DEST_DIR).filter(item => {
@@ -556,7 +820,7 @@ app.post('/api/cloud/sync', async (req, res) => {
         });
         const syncResult = await syncAllLocalToCloud(filesList, casesList);
         res.json({
-            success: true,
+            success: syncResult.synced,
             cloud: getCloudStatus(),
             syncResult
         });
@@ -565,33 +829,26 @@ app.post('/api/cloud/sync', async (req, res) => {
     }
 });
 
-// 12. Verificar contraseña de acceso a la aplicación
-app.post('/api/auth/verify', (req, res) => {
-    const expected = getSecret('VITE_APP_PASSWORD');
-    if (!expected) {
-        return res.json({ valid: true, passwordRequired: false });
-    }
-    const provided = String(req.body?.password || '').trim();
-    if (provided === expected) {
-        return res.json({ valid: true, passwordRequired: true });
-    }
-    return res.status(401).json({ valid: false, error: 'Contraseña incorrecta' });
-});
-
 const PORT = Number(getSecret('PORT', '3001')) || 3001;
-app.listen(PORT, async () => {
-    const ollamaStatus = await ensureLocalOllamaRunning();
+app.listen(PORT, '127.0.0.1', async () => {
+    const ollamaStatus = SKIP_AUTOMATION
+        ? { online: false, models: [] }
+        : await ensureLocalOllamaRunning();
     console.log(`📡 Backend escuchando en http://localhost:${PORT}`);
     console.log('==============================================================');
-    console.log('🔒 SISTEMA MULTI-AGENTE 100% LOCAL (PRIVACIDAD RGPD) INICIADO');
-    console.log(`🧠 Motor IA Local: ${getMaskedKeyStatus()} [Online: ${ollamaStatus.online ? 'SÍ' : 'NO'}]`);
-    console.log('   ├─ Agente 1: Filtro de Privacidad y Lectura PDF/Word');
-    console.log('   ├─ Agente 2: Extractor de Caso + Fecha del Expediente');
-    console.log('   ├─ Agente 3: Visión Local de Fotos y Vídeos (moondream + ffmpeg)');
-    console.log('   └─ Agente 4: Creador de Carpetas (Caso - Fecha / Pruebas)');
-    console.log(`🛡️  Privacidad Estricta Local: ${isLocalPrivacyOnly() ? 'ACTIVA (Ningún dato sale del PC)' : 'Híbrida'}`);
-    console.log(`👁️  Vigilando (${WATCH_DIRS.length} carpetas):`);
-    WATCH_DIRS.forEach(dir => console.log(`    - ${dir}`));
+    if (SKIP_AUTOMATION) {
+        console.log('🧪 MODO DE PRUEBA: IA local, escaneo inicial y vigilancia de carpetas desactivados.');
+    } else {
+        console.log('🔒 SISTEMA MULTI-AGENTE 100% LOCAL (PRIVACIDAD RGPD) INICIADO');
+        console.log(`🧠 Motor IA Local: ${getMaskedKeyStatus()} [Online: ${ollamaStatus.online ? 'SÍ' : 'NO'}]`);
+        console.log('   ├─ Agente 1: Filtro de Privacidad y Lectura PDF/Word');
+        console.log('   ├─ Agente 2: Extractor de Caso + Fecha del Expediente');
+        console.log('   ├─ Agente 3: Visión Local de Fotos y Vídeos (moondream + ffmpeg)');
+        console.log('   └─ Agente 4: Creador de Carpetas (Caso - Fecha / Pruebas)');
+        console.log(`🛡️  Privacidad Estricta Local: ${isLocalPrivacyOnly() ? 'ACTIVA (Ningún dato sale de este PC)' : 'Híbrida'}`);
+        console.log(`👁️  Vigilando (${WATCH_DIRS.length} carpetas):`);
+        WATCH_DIRS.forEach(dir => console.log(`    - ${dir}`));
+    }
     console.log(`📁 Guardando casos en: ${DEST_DIR}`);
     console.log('==============================================================\n');
 });
@@ -645,7 +902,6 @@ async function scanRecentFilesInWatchedFolders() {
                 // Solo analizar archivos creados/modificados recientemente
                 if (now - stat.mtimeMs <= maxAgeMs) {
                     await processAndMoveFile(fullPath, item, {
-                        onlyIfLegal: true,
                         skipIfAlreadyImported: true
                     });
                 }
@@ -656,42 +912,47 @@ async function scanRecentFilesInWatchedFolders() {
     }
 }
 
-// Ejecutar escaneo inicial al encender el robot
-scanRecentFilesInWatchedFolders();
+if (SKIP_AUTOMATION) {
+    console.log('🧪 Escaneo y vigilancia automática omitidos por LEXVAULT_SKIP_AUTOMATION=true.');
+} else {
+    // Ejecutar escaneo inicial al encender el robot
+    scanRecentFilesInWatchedFolders();
 
-WATCH_DIRS.forEach(watchDir => {
-    try {
-        fs.watch(watchDir, async (eventType, filename) => {
-            if (!filename) return;
-            if (isTemporaryOrUntitledFile(filename)) return;
+    WATCH_DIRS.forEach(watchDir => {
+        try {
+            fs.watch(watchDir, async (eventType, filename) => {
+                if (!filename) return;
+                if (isTemporaryOrUntitledFile(filename)) return;
 
-            const ext = path.extname(filename).toLowerCase();
-            if (!VALID_EXTS.includes(ext)) return;
+                const ext = path.extname(filename).toLowerCase();
+                if (!VALID_EXTS.includes(ext)) return;
 
-            const sourcePath = path.join(watchDir, filename);
-            if (!fs.existsSync(sourcePath)) return;
+                const sourcePath = path.join(watchDir, filename);
+                if (!fs.existsSync(sourcePath)) return;
 
-            try {
-                const stat = fs.statSync(sourcePath);
-                if (stat.isDirectory() || stat.size === 0) return;
-            } catch (_) {
-                return;
-            }
+                try {
+                    const stat = fs.statSync(sourcePath);
+                    if (stat.isDirectory() || stat.size === 0) return;
+                } catch (_) {
+                    return;
+                }
 
-            // Evitar procesar el mismo archivo múltiples veces por eventos duplicados de fs.watch
-            if (processedRecently.has(sourcePath)) return;
-            processedRecently.add(sourcePath);
-            setTimeout(() => processedRecently.delete(sourcePath), 5000);
+                // Evitar procesar el mismo archivo múltiples veces por eventos duplicados de fs.watch
+                if (processedRecently.has(sourcePath)) return;
+                processedRecently.add(sourcePath);
+                setTimeout(() => processedRecently.delete(sourcePath), 5000);
 
-            await delay(1200); // Espera para que termine de guardarse en disco
-            if (fs.existsSync(sourcePath)) {
-                const isDoc = DOC_EXTS.includes(ext);
-                await processAndMoveFile(sourcePath, filename, {
-                    onlyIfLegal: isDoc // Para PDFs/Words en carpetas generales, exigir que tenga contenido jurídico/caso
-                });
-            }
-        });
-    } catch (err) {
-        console.warn(`⚠️ No se pudo vigilar la carpeta ${watchDir}: ${err.message}`);
-    }
-});
+                await delay(1200); // Espera para que termine de guardarse en disco
+                if (fs.existsSync(sourcePath)) {
+                    try {
+                        await processAndMoveFile(sourcePath, filename);
+                    } catch (error) {
+                        console.error(`No se pudo procesar "${filename}" de forma automática:`, error);
+                    }
+                }
+            });
+        } catch (err) {
+            console.warn(`⚠️ No se pudo vigilar la carpeta ${watchDir}: ${err.message}`);
+        }
+    });
+}

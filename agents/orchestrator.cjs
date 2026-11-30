@@ -17,6 +17,14 @@ function sanitizeFilename(str) {
         .replace(/^_+|_+$/g, '');
 }
 
+function getDocumentType(ext) {
+    const normalizedExt = String(ext || '').toLowerCase();
+    if (normalizedExt === '.pdf') return 'pdf';
+    if (['.doc', '.docx'].includes(normalizedExt)) return 'word';
+    if (['.txt', '.text', '.md', '.rtf'].includes(normalizedExt)) return 'text';
+    return 'file';
+}
+
 /**
  * ORQUESTADOR MULTI-AGENTE 100% LOCAL (LOCALHOST / RGPD)
  * Coordina los Agentes Locales:
@@ -52,7 +60,7 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
             status: mediaResult.needsReview ? 'needs_review' : 'reviewed',
             confidence: mediaResult.confidence,
             method: mediaResult.agent,
-            isLegalDocument: true,
+            isLegalDocument: mediaResult.isLegalDocument,
             reviewReason: mediaResult.reviewReason,
             summary: mediaResult.summary,
             contentText: `${mediaResult.summary} ${mediaResult.visualDescription || ''} ${originalFilename}`,
@@ -61,7 +69,7 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
     }
 
     // RAMA B: DOCUMENTOS ESCRITOS (.PDF, .DOCX, .TXT) -> AGENTE 1 (FILTRO) + AGENTE 2 (CASO Y FECHA)
-    let docData = await extractDocumentData(filePath);
+    let docData = await extractDocumentData(filePath, { fileName: originalFilename });
 
     // Paso 1: Agente 1 (Filtro de Privacidad y Relevancia Jurídica)
     const filterRes = await runFilterAgent(docData);
@@ -71,7 +79,7 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
             subfolder: 'Otros',
             originalName: originalFilename,
             newName: originalFilename,
-            type: ext === '.pdf' ? 'pdf' : 'word',
+            type: getDocumentType(ext),
             status: 'reviewed',
             confidence: 'alta',
             method: filterRes.agent,
@@ -139,7 +147,7 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
         subfolder,
         originalName: originalFilename,
         newName: newFilename,
-        type: ext === '.pdf' ? 'pdf' : 'word',
+        type: getDocumentType(ext),
         status: needsReview ? 'needs_review' : 'reviewed',
         confidence: confidenceLevel,
         method: `${filterRes.agent} + ${caseRes.agent}`,
@@ -155,5 +163,6 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
 
 module.exports = {
     sanitizeFilename,
+    getDocumentType,
     analyzeWithMultiAgentLocal
 };

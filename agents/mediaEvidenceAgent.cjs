@@ -6,7 +6,6 @@ const ffmpegPath = require('ffmpeg-static');
 const { callLocalVisionAgent } = require('./localOllamaClient.cjs');
 const {
     getKnownCaseFolders,
-    getBestActiveCaseForMedia,
     normalizeClientCore
 } = require('./contextMemory.cjs');
 
@@ -71,7 +70,9 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
     const isAudio = ['.mp3', '.wav', '.m4a', '.ogg', '.aac'].includes(ext);
     const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
 
-    const knownFolders = getKnownCaseFolders(destDir);
+    const knownFolders = getKnownCaseFolders(destDir).filter(
+        folder => !folder.toLowerCase().includes('por clasificar')
+    );
     const lowerFilename = normalizeClientCore(originalFilename);
 
     // 1. Comprobar si el propio nombre de la foto/vídeo menciona algún caso existente
@@ -87,11 +88,20 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
         }
     }
 
+    if (!matchedFolder && knownFolders.length === 0) {
+        return {
+            isLegalDocument: false,
+            caseFolder: null,
+            agent: 'Agente 3 (Filtro de asociación local)',
+            reviewReason: 'No hay expedientes existentes para asociar esta prueba; el archivo se deja en su ubicación original.'
+        };
+    }
+
     // 2. Inspección Visual Local con IA (para Fotos y Vídeos)
     let visualAnalysis = null;
     const contextHint = `Archivo: "${originalFilename}". Expedientes existentes en el despacho: ${JSON.stringify(knownFolders)}`;
 
-    if (isImage) {
+    if (!matchedFolder && isImage) {
         try {
             console.log(`👁️  [Agente 3 - Visión Local] Inspeccionando fotografía "${originalFilename}" en localhost...`);
             const imgBase64 = fs.readFileSync(filePath).toString('base64');
@@ -99,7 +109,7 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
         } catch (err) {
             console.warn(`⚠️ [Agente 3] No se pudo leer la imagen con Visión Local: ${err.message}`);
         }
-    } else if (isVideo) {
+    } else if (!matchedFolder && isVideo) {
         try {
             console.log(`🎬 [Agente 3 - Visión de Vídeo Local] Extrayendo fotogramas y analizando vídeo "${originalFilename}"...`);
             const frames = await extractVideoFramesBase64(filePath);
@@ -124,19 +134,14 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
         }
     }
 
-    // 3. Si la foto/vídeo no tiene el nombre del cliente escrito, asociarla al Caso Activo en Memoria o en Disco
+    // Solo se archiva multimedia cuando el nombre o la imagen permite asociarla a un expediente existente.
     if (!matchedFolder) {
-        const activeCase = getBestActiveCaseForMedia(destDir);
-        if (activeCase && activeCase.caseFolder) {
-            matchedFolder = activeCase.caseFolder;
-            matchSource = activeCase.source === 'contexto-sesion-activa'
-                ? `Asociado automáticamente al expediente activo en sesión (${matchedFolder})`
-                : `Asociado al expediente activo del despacho (${matchedFolder})`;
-        } else {
-            const today = new Date().toISOString().split('T')[0];
-            matchedFolder = `Por Clasificar - ${today}`;
-            matchSource = 'Sin expediente previo activo; guardado en Por Clasificar';
-        }
+        return {
+            isLegalDocument: false,
+            caseFolder: null,
+            agent: 'Agente 3 (Filtro de asociación local)',
+            reviewReason: 'No se pudo asociar esta prueba a un expediente existente; el archivo se deja en su ubicación original.'
+        };
     }
 
     const docType = isVideo ? 'Prueba_Video' : (isAudio ? 'Prueba_Audio' : 'Prueba_Foto');
@@ -149,6 +154,7 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
         : `Prueba ${isVideo ? 'audiovisual (vídeo)' : (isAudio ? 'sonora (audio)' : 'fotográfica')} incorporada a la carpeta Pruebas de "${matchedFolder}".`;
 
     return {
+        isLegalDocument: true,
         caseFolder: matchedFolder,
         subfolder: 'Pruebas',
         docType,

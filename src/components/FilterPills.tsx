@@ -14,6 +14,7 @@ export const FilterPills: React.FC<FilterPillsProps> = ({ activeType, onFilterTy
     { label: 'PDFs', type: 'pdf', icon: FileText },
     { label: 'Videos', type: 'video', icon: Video },
     { label: 'Word', type: 'word', icon: FileText },
+    { label: 'Texto', type: 'text', icon: FileText },
     { label: 'Audios', type: 'audio', icon: FileAudio },
     { label: 'Imágenes', type: 'image', icon: FileImage },
   ];

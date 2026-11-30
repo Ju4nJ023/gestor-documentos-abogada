@@ -9,6 +9,7 @@
     "start": "node robot.cjs",
     "full": "concurrently -n \"ROBOT,VITE\" -c \"cyan,magenta\" \"node robot.cjs\" \"vite\"",
     "build": "tsc -b && vite build",
+    "test": "node --test",
     "lint": "oxlint",
     "preview": "vite preview"
   },

@@ -1,9 +1,55 @@
 .app-container {
+  position: relative;
+  isolation: isolate;
   display: flex;
   height: 100vh;
   width: 100vw;
   overflow: hidden;
-  background: radial-gradient(circle at top right, #1e293b 0%, #0f172a 100%);
+  background-color: #060b14;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='104' viewBox='0 0 120 104'%3E%3Cpath d='M30 1 59 17.5v33L30 67 1 50.5v-33L30 1zm60 0 29 16.5v33L90 67 61 50.5v-33L90 1zM60 52l29 16.5v33L60 118 31 101.5v-33L60 52z' fill='none' stroke='%2338bdf8' stroke-opacity='.055' stroke-width='1'/%3E%3C/svg%3E"),
+    radial-gradient(circle at top right, #1e293b 0%, #060b14 72%);
+  background-repeat: repeat, no-repeat;
+}
+
+.local-session-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(circle at top right, #1e293b 0%, #060b14 72%);
+}
+
+.local-session-card {
+  width: min(100%, 380px);
+  padding: 24px;
+  text-align: center;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-shadow);
+}
+
+.local-session-card h1 {
+  margin-bottom: 8px;
+}
+
+.local-session-card h1 span {
+  color: var(--accent-blue);
+}
+
+.local-session-card p {
+  color: var(--text-secondary);
+}
+
+.local-session-card button {
+  margin-top: 16px;
+  padding: 9px 14px;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
 }
 
 .main-content {
@@ -19,6 +65,8 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--glass-border);
 }
 
 .header-left {

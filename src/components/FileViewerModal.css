@@ -4,7 +4,7 @@
   left: 0;
   width: 100vw;
   height: 100vh;
-  background-color: rgba(15, 23, 42, 0.85);
+  background-color: rgba(6, 11, 20, 0.88);
   backdrop-filter: blur(12px);
   z-index: 1000;
   display: flex;
@@ -19,7 +19,7 @@
   max-width: 1200px;
   height: 92vh;
   border-radius: var(--radius-xl, 16px);
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--glass-border, rgba(56, 189, 248, 0.24));
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6);
   display: flex;
   flex-direction: column;
@@ -38,7 +38,7 @@
   align-items: center;
   padding: 16px 24px;
   border-bottom: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1));
-  background-color: rgba(15, 23, 42, 0.6);
+  background-color: rgba(15, 23, 42, 0.82);
 }
 
 .modal-title-group {
@@ -284,15 +284,15 @@
   width: 100px;
   height: 100px;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(99, 102, 241, 0.2), rgba(168, 85, 247, 0.2));
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(2, 132, 199, 0.12));
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(168, 85, 247, 0.4);
+  border: 1px solid rgba(56, 189, 248, 0.32);
 }
 
 .audio-hero-icon {
-  color: #c084fc;
+  color: #7dd3fc;
 }
 
 .audio-filename {
@@ -337,7 +337,7 @@
 }
 
 .doc-icon-fallback {
-  color: #3b82f6;
+  color: #38bdf8;
   opacity: 0.8;
 }
 
@@ -345,7 +345,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  background: linear-gradient(135deg, #38bdf8, #0284c7);
   color: white;
   padding: 10px 20px;
   border-radius: 8px;
@@ -398,8 +398,8 @@
 }
 
 .input-field, .select-field {
-  background: rgba(15, 23, 42, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid var(--glass-border, rgba(56, 189, 248, 0.24));
   border-radius: 8px;
   padding: 10px 12px;
   color: #fff;
@@ -409,8 +409,8 @@
 }
 
 .input-field:focus, .select-field:focus {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
 }
 
 .select-field option {
@@ -425,7 +425,7 @@
 
 .ai-summary-card {
   background: rgba(15, 23, 42, 0.4);
-  border: 1px dashed rgba(99, 102, 241, 0.3);
+  border: 1px dashed rgba(56, 189, 248, 0.3);
   border-radius: 8px;
   padding: 12px;
 }
@@ -436,7 +436,7 @@
   gap: 6px;
   font-size: 0.8rem;
   font-weight: 600;
-  color: #818cf8;
+  color: #7dd3fc;
   margin-bottom: 6px;
 }
 

@@ -23,11 +23,24 @@ export const AutoUploader: React.FC<AutoUploaderProps> = ({ onUploadSuccess }) =
       setStatus('analyzing');
       setLog('Leyendo documentos, analizando pruebas y sincronizando con el despacho...');
 
-      await uploadFilesUnified(files);
+      const result = await uploadFilesUnified(files);
+      const processedCount = Array.isArray(result?.processed) ? result.processed.length : 0;
+      const skippedCount = Array.isArray(result?.skipped) ? result.skipped.length : 0;
+      const failedCount = Array.isArray(result?.failures) ? result.failures.length : 0;
+
+      if (processedCount > 0) onUploadSuccess();
+
+      if (failedCount > 0) {
+        setStatus('error');
+        setLog(`${processedCount} archivado(s), ${skippedCount} dejado(s) en su sitio y ${failedCount} con error.`);
+        setTimeout(() => setStatus('idle'), 4000);
+        return;
+      }
 
       setStatus('success');
-      setLog('¡Archivos analizados, clasificados y sincronizados con éxito!');
-      onUploadSuccess();
+      setLog(skippedCount > 0
+        ? `${processedCount} archivado(s); ${skippedCount} sin relación clara con un expediente, se dejaron en su sitio.`
+        : '¡Archivos analizados, clasificados y sincronizados con éxito!');
 
       setTimeout(() => {
         setStatus('idle');

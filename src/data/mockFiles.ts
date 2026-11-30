@@ -1,4 +1,4 @@
-export type FileType = 'pdf' | 'video' | 'word' | 'image' | 'audio' | 'file';
+export type FileType = 'pdf' | 'video' | 'word' | 'text' | 'image' | 'audio' | 'file';
 
 export type Subfolder = 'Demandas y Sentencias' | 'Pruebas' | 'Contratos' | 'Otros' | string;
 

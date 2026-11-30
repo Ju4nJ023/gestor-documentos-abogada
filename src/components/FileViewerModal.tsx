@@ -10,6 +10,7 @@ import {
   reviewFileUnified,
   deleteFileUnified
 } from '../services/cloudClient';
+import { apiFetch } from '../services/apiClient';
 
 interface FileViewerModalProps {
   file: FileData;
@@ -37,21 +38,25 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-  // URL real del backend local o URL pública de Supabase Storage cuando se accede desde la Nube
+  const isSameOriginApp =
+    typeof window !== 'undefined' &&
+    (window.location.port === '5173' || window.location.port === '3001' || isLocalhost);
+
+  // Servir archivos del servidor con su cookie de sesión cuando se usa la aplicación local.
   const viewUrl =
-    !isLocalhost && file.publicUrl
-      ? file.publicUrl
-      : file.publicUrl && !file.id
-      ? file.publicUrl
-      : `http://localhost:3001/api/files/${file.id}/view`;
+    isSameOriginApp && file.id && !file.storagePath
+      ? `/api/files/${file.id}/view`
+      : file.publicUrl
+        ? file.publicUrl
+        : '';
 
   const handleOpenInWindows = async () => {
-    if (!isLocalhost && file.publicUrl) {
-      window.open(file.publicUrl, '_blank', 'noopener,noreferrer');
+    if (!isLocalhost) {
+      setErrorMsg('Abrir el archivo en Windows solo está disponible en el ordenador servidor.');
       return;
     }
     try {
-      const res = await fetch(`http://localhost:3001/api/files/${file.id}/open`, { method: 'POST' });
+      const res = await apiFetch(`/api/files/${file.id}/open`, { method: 'POST' });
       if (!res.ok && file.publicUrl) {
         window.open(file.publicUrl, '_blank', 'noopener,noreferrer');
       }
@@ -65,8 +70,12 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
   };
 
   const handleRevealInFolder = async () => {
+    if (!isLocalhost) {
+      setErrorMsg('Mostrar el archivo en el Explorador solo está disponible en el ordenador servidor.');
+      return;
+    }
     try {
-      await fetch(`http://localhost:3001/api/files/${file.id}/reveal`, { method: 'POST' });
+      await apiFetch(`/api/files/${file.id}/reveal`, { method: 'POST' });
     } catch (err: any) {
       setErrorMsg('Solo disponible cuando estás en el ordenador del despacho');
     }
@@ -165,6 +174,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           </div>
         );
       case 'word':
+      case 'text':
       default: {
         const readableText = file.contentText || file.summary || '';
         return (
@@ -173,19 +183,23 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <FileText size={28} className="doc-icon-fallback" style={{ margin: 0 }} />
                 <div>
-                  <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Vista de Texto Extraído ({file.type.toUpperCase()})</h3>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem' }}>
+                    {file.type === 'text' ? 'Archivo de Texto' : `Documento ${file.type === 'word' ? 'Word' : 'extraído'}`}
+                  </h3>
                   <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Lectura directa del contenido del documento</span>
                 </div>
               </div>
-              <button type="button" onClick={handleOpenInWindows} className="btn-primary-action" style={{ padding: '8px 14px', fontSize: '0.85rem', border: 'none', cursor: 'pointer' }}>
-                <ExternalLink size={16} />
-                Abrir en Word (Directo)
-              </button>
+              {isLocalhost && (
+                <button type="button" onClick={handleOpenInWindows} className="btn-primary-action" style={{ padding: '8px 14px', fontSize: '0.85rem', border: 'none', cursor: 'pointer' }}>
+                  <ExternalLink size={16} />
+                  Abrir archivo
+                </button>
+              )}
             </div>
 
             {/* Buscador dentro del documento */}
             <div style={{ position: 'relative', marginBottom: '14px' }}>
-              <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#60a5fa' }} />
+              <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#38bdf8' }} />
               <input
                 type="text"
                 value={docSearch}
@@ -195,7 +209,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
                   width: '100%',
                   padding: '10px 12px 10px 38px',
                   borderRadius: '8px',
-                  border: '1px solid rgba(59, 130, 246, 0.4)',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
                   background: 'rgba(15, 23, 42, 0.9)',
                   color: '#f8fafc',
                   fontSize: '0.9rem'
@@ -268,27 +282,31 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           </div>
           
           <div className="modal-actions">
-            <button 
-              type="button"
-              onClick={handleRevealInFolder} 
-              className="btn-secondary" 
-              title="Ver archivo en el Explorador de Windows"
-              style={{ cursor: 'pointer' }}
-            >
-              <FolderOpen size={18} />
-              <span>Ver en Carpeta</span>
-            </button>
+            {isLocalhost && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleRevealInFolder}
+                  className="btn-secondary"
+                  title="Ver archivo en el Explorador de Windows"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <FolderOpen size={18} />
+                  <span>Ver en Carpeta</span>
+                </button>
 
-            <button 
-              type="button"
-              onClick={handleOpenInWindows} 
-              className="btn-secondary" 
-              title="Abrir directamente en el programa de Windows (Word / Acrobat)"
-              style={{ cursor: 'pointer' }}
-            >
-              <ExternalLink size={18} />
-              <span>Abrir en Windows</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleOpenInWindows}
+                  className="btn-secondary"
+                  title="Abrir directamente en el programa de Windows (Word / Acrobat)"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <ExternalLink size={18} />
+                  <span>Abrir en Windows</span>
+                </button>
+              </>
+            )}
 
             {!showDeleteConfirm ? (
               <button 
