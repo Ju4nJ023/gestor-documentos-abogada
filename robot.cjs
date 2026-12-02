@@ -69,6 +69,17 @@ const DEST_DIR = getSecret('DEST_DIR') || path.join(homeDir, 'Gestor_Casos');
 const METADATA_FILE = process.env.LEXVAULT_METADATA_FILE || path.join(DEST_DIR, '.lexvault_metadata.json');
 const AUDIT_FILE = path.join(__dirname, '.lexvault-data', 'audit.jsonl');
 const SKIP_AUTOMATION = process.env.LEXVAULT_SKIP_AUTOMATION === 'true';
+const CLASSIFICATION_LOG = process.env.LEXVAULT_CLASSIFICATION_LOG || path.join(__dirname, '.lexvault-data', 'clasificacion.jsonl');
+
+// Registro de cada decisión del clasificador (archivado / para revisar / descartado). Sin citas del documento.
+function recordClassification(entry) {
+    try {
+        fs.mkdirSync(path.dirname(CLASSIFICATION_LOG), { recursive: true });
+        fs.appendFileSync(CLASSIFICATION_LOG, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
+    } catch (error) {
+        console.error('No se pudo guardar el registro de clasificación:', error);
+    }
+}
 
 // Asegurar directorios
 if (!fs.existsSync(DEST_DIR)) {
@@ -199,10 +210,30 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
     console.log(`🔒 Iniciando Sistema Multi-Agente 100% Local (localhost:11434 - Privacidad RGPD)...`);
 
     const analysis = await analyzeWithMultiAgentLocal(sourcePath, originalFilename, DEST_DIR);
+    const decision = analysis.decision || {};
 
-    // Si viene del escaneo automático de carpetas y el Agente 1 determina que NO es jurídico, no tocarlo
-    if (analysis.isLegalDocument !== true) {
-        console.log(`⏭️  [${analysis.method}] Ignorado "${originalFilename}": ${analysis.reviewReason}`);
+    // Informa de cómo se decidió cada documento (lo usa la subida manual para mostrarlo en pantalla)
+    // y lo deja anotado en el registro de clasificación (sin citas del texto: solo el resultado y el motivo).
+    const report = (outcome, extra = {}) => {
+        const entry = { originalName: originalFilename, outcome, ...decision, ...extra };
+        if (typeof options.onDecision === 'function') options.onDecision(entry);
+        // El registro vive en la carpeta del proyecto (OneDrive): solo resultado y quién decidió, nunca el motivo ni citas,
+        // porque el motivo lo escribe la IA y podría repetir texto del documento.
+        recordClassification({
+            at: new Date().toISOString(),
+            originalName: originalFilename,
+            outcome,
+            verdict: decision.verdict,
+            decidedBy: decision.decidedBy
+        });
+    };
+
+    // Los documentos DUDOSOS no se descartan: en una subida manual (orden explícita de la usuaria) se guardan en
+    // "Por Revisar". En la vigilancia automática se dejan donde están, para no mover archivos que no se sabe qué son.
+    const keepForReview = analysis.verdict === 'dudoso' && options.manualUpload === true;
+    if (analysis.isLegalDocument !== true && !keepForReview) {
+        console.log(`⏭️  [${analysis.method}] No archivado "${originalFilename}": ${analysis.reviewReason}`);
+        report(analysis.verdict === 'personal' ? 'descartado' : 'sin_archivar');
         return false;
     }
 
@@ -216,6 +247,7 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
     }
 
     console.log(`✅ Análisis Multi-Agente completado (${analysis.method}):`);
+    if (keepForReview) console.log('   ⚠️  Documento DUDOSO: se guarda en "Por Revisar" para revisión manual.');
     console.log(`   📂 Carpeta Caso + Fecha: "${analysis.casoName}" (Confianza: ${analysis.confidence})`);
     console.log(`   🗂️  Asunto: "${analysis.asunto || GENERAL_ASUNTO}"`);
     console.log(`   📁 Subcarpeta destino: "${analysis.subfolder}"`);
@@ -232,6 +264,12 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
         analysis.asunto || GENERAL_ASUNTO
     );
 
+    if (!moved) {
+        // No se pudo mover el archivo: que no quede como un silencio, sino anotado y visible en la respuesta de la subida
+        report('error_al_mover', {
+            reason: 'No se pudo guardar el archivo en la carpeta de destino (¿está abierto en otro programa?).'
+        });
+    }
     if (moved) {
         const relPath = path.relative(DEST_DIR, destPath);
         const fileId = Buffer.from(destPath).toString('base64url');
@@ -250,10 +288,14 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
                 reviewReason: analysis.reviewReason,
                 summary: analysis.summary,
                 contentText: analysis.contentText || '',
-                date: analysis.date
+                date: analysis.date,
+                decision: analysis.decision || null // cómo se decidió: quién, por qué y con qué frase del texto
             };
             metadata[relPath] = metaEntry;
             saveMetadata(metadata);
+            report(keepForReview ? 'revision' : 'archivado', {
+                destination: { caseName: analysis.casoName, asunto: analysis.asunto || GENERAL_ASUNTO, subfolder: analysis.subfolder }
+            });
 
             // Solo sincroniza con la nube si PRIVACY_LOCAL_ONLY es false
             if (hasSupabaseConfig()) {
@@ -418,7 +460,8 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
                 confidence: meta.confidence || 'media',
                 reviewReason: meta.reviewReason || (meta.status === 'needs_review' ? 'Pendiente de revisión' : 'Clasificado'),
                 summary: meta.summary || '',
-                contentText: meta.contentText || meta.summary || ''
+                contentText: meta.contentText || meta.summary || '',
+                decision: meta.decision || null
             });
         }
     });
@@ -839,6 +882,7 @@ app.post('/api/upload', receiveUploads, async (req, res) => {
 
         const processed = [];
         const skipped = [];
+        const decisions = []; // cómo se decidió cada documento: archivado / para revisar / descartado
         // Los archivos de un tipo no permitido se rechazan y se avisan; no se guardan.
         const failures = rejectedUploads.map(originalName => ({
             originalName,
@@ -846,7 +890,10 @@ app.post('/api/upload', receiveUploads, async (req, res) => {
         }));
         for (const file of (req.files || [])) {
             try {
-                const moved = await processAndMoveFile(file.path, file.originalname);
+                const moved = await processAndMoveFile(file.path, file.originalname, {
+                    manualUpload: true,
+                    onDecision: entry => decisions.push(entry)
+                });
                 if (moved) processed.push({ originalName: file.originalname });
                 else skipped.push({ originalName: file.originalname });
             } catch (error) {
@@ -869,6 +916,7 @@ app.post('/api/upload', receiveUploads, async (req, res) => {
             success: failures.length === 0,
             processed,
             skipped,
+            decisions,
             failures
         });
     } catch (err) {

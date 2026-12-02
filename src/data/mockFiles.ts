@@ -4,6 +4,19 @@ export type Subfolder = 'Demandas y Sentencias' | 'Pruebas' | 'Contratos' | 'Otr
 
 export type FileStatus = 'needs_review' | 'reviewed';
 
+/** Cómo decidió el clasificador qué hacer con un documento (se guarda con él y se muestra en pantalla). */
+export interface FileDecision {
+  verdict: 'juridico' | 'personal' | 'dudoso';
+  decidedBy: string;
+  reason: string;
+  /** Frase del documento en la que se apoyó la IA (verificada contra el texto). */
+  evidence?: string;
+  confidence?: number;
+  /** "texto" si se leyó el interior, "sin texto" si no se pudo leer (escaneado). */
+  readSource?: string;
+  chars?: number;
+}
+
 export interface FileData {
   id: string;
   name: string;
@@ -22,6 +35,7 @@ export interface FileData {
   contentText?: string;
   publicUrl?: string;
   storagePath?: string;
+  decision?: FileDecision | null;
 }
 
 export const initialFiles: FileData[] = [

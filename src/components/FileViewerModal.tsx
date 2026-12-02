@@ -445,6 +445,38 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
               </div>
             )}
 
+            {/* Cómo decidió el clasificador qué hacer con este documento */}
+            {file.decision && (
+              <div className="ai-summary-card">
+                <div className="summary-header">
+                  <Sparkles size={14} />
+                  <span>Cómo se decidió</span>
+                </div>
+                <p className="summary-text">
+                  <strong>
+                    {file.decision.verdict === 'juridico'
+                      ? 'Documento jurídico'
+                      : file.decision.verdict === 'personal'
+                        ? 'Documento personal'
+                        : 'Dudoso: pendiente de tu revisión'}
+                  </strong>
+                  {' · '}{file.decision.decidedBy}
+                </p>
+                <p className="summary-text">{file.decision.reason}</p>
+                {file.decision.evidence && (
+                  <p className="summary-text">Frase en la que se apoyó: «{file.decision.evidence}»</p>
+                )}
+                <p className="summary-text">
+                  Lectura:{' '}
+                  {file.decision.readSource === 'texto'
+                    ? `texto del documento (${file.decision.chars ?? 0} caracteres)`
+                    : file.decision.readSource === 'sin texto'
+                      ? 'no se pudo leer el interior (escaneado o imagen)'
+                      : file.decision.readSource || 'no consta'}
+                </p>
+              </div>
+            )}
+
             {/* Botón de Aprobación */}
             <div className="review-actions-footer">
               <button 

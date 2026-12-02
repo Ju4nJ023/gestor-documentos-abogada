@@ -5,7 +5,7 @@ const { runFilterAgent } = require('./filterAgent.cjs');
 const { runCaseDateAgent } = require('./caseDateAgent.cjs');
 const { runMediaEvidenceAgent } = require('./mediaEvidenceAgent.cjs');
 const { getKnownCaseFolders } = require('./contextMemory.cjs');
-const { GENERAL_ASUNTO, asuntoFromProcedureNumber } = require('./caseLayout.cjs');
+const { GENERAL_ASUNTO, REVIEW_CASE_NAME, asuntoFromProcedureNumber } = require('./caseLayout.cjs');
 
 /**
  * Limpia cadenas para nombres de archivo válidos en Windows
@@ -27,6 +27,55 @@ function getDocumentType(ext) {
 }
 
 /**
+ * Resumen de "cómo se decidió" un documento: se guarda con él y se muestra en la interfaz.
+ */
+function buildDecision(filterRes) {
+    return {
+        verdict: filterRes.verdict,
+        decidedBy: filterRes.agent,
+        reason: filterRes.reason,
+        evidence: filterRes.evidence || '',
+        confidence: filterRes.confidence,
+        readSource: filterRes.readSource,
+        chars: filterRes.chars,
+        signals: filterRes.signals
+    };
+}
+
+/**
+ * Nombre de archivo legible para los documentos pendientes de revisión: se conserva el original si es válido en Windows.
+ */
+function reviewFileName(originalFilename, ext) {
+    const invalid = /[<>:"/\\|?*\u0000-\u001f]/.test(originalFilename) || /[. ]$/.test(originalFilename) || originalFilename.length > 150;
+    if (!invalid) return originalFilename;
+    return `${sanitizeFilename(path.basename(originalFilename, ext)) || 'documento'}${ext}`;
+}
+
+/**
+ * Análisis de un documento DUDOSO: no se descarta; se archiva en el cliente "Por Revisar", marcado para revisión manual.
+ */
+function buildReviewAnalysis({ originalFilename, ext, stats, type, subfolder, decision, reviewReason }) {
+    return {
+        casoName: REVIEW_CASE_NAME,
+        asunto: GENERAL_ASUNTO,
+        subfolder,
+        originalName: originalFilename,
+        newName: reviewFileName(originalFilename, ext),
+        type,
+        status: 'needs_review',
+        confidence: 'baja',
+        method: decision.decidedBy,
+        isLegalDocument: false,
+        verdict: 'dudoso',
+        reviewReason,
+        summary: reviewReason,
+        contentText: '',
+        date: stats.mtime.toISOString().split('T')[0],
+        decision
+    };
+}
+
+/**
  * ORQUESTADOR MULTI-AGENTE 100% LOCAL (LOCALHOST / RGPD)
  * Coordina los Agentes Locales:
  * - Agente 1: Filtro de Privacidad y Relevancia Jurídica (descarta CVs/oposiciones)
@@ -36,7 +85,8 @@ function getDocumentType(ext) {
 async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
     const ext = path.extname(originalFilename).toLowerCase();
     const stats = fs.statSync(filePath);
-    const knownCases = getKnownCaseFolders(destDir);
+    // La carpeta "Por Revisar" no es un cliente: no debe ofrecerse a la IA como caso existente
+    const knownCases = getKnownCaseFolders(destDir).filter(folder => !/^por (revisar|clasificar)/i.test(folder));
 
     const isVideo = ['.mp4', '.avi', '.mov', '.mkv', '.wmv'].includes(ext);
     const isAudio = ['.mp3', '.wav', '.m4a', '.ogg', '.aac'].includes(ext);
@@ -46,21 +96,28 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
     if (isVideo || isAudio || isImage) {
         const mediaResult = await runMediaEvidenceAgent(filePath, originalFilename, destDir);
 
-        // Sin expediente asociado, la prueba se deja en su sitio. Antes se seguía y fallaba al leer `caseFolder`, que es null.
+        // Sin expediente asociado no se descarta: es DUDOSO. Si la subida es manual se guarda en "Por Revisar";
+        // si viene de la vigilancia automática, el archivo se deja en su sitio. (Antes fallaba al leer `caseFolder`, que es null.)
         if (!mediaResult.isLegalDocument || !mediaResult.caseFolder) {
-            return {
-                isLegalDocument: false,
-                casoName: null,
-                originalName: originalFilename,
-                newName: originalFilename,
+            const reviewReason = mediaResult.reviewReason || 'No se pudo asociar esta prueba a un expediente existente; el archivo se deja en su ubicación original.';
+            return buildReviewAnalysis({
+                originalFilename,
+                ext,
+                stats,
                 type: isVideo ? 'video' : (isAudio ? 'audio' : 'image'),
-                status: 'needs_review',
-                confidence: 'baja',
-                method: mediaResult.agent,
-                reviewReason: mediaResult.reviewReason || 'No se pudo asociar esta prueba a un expediente existente; el archivo se deja en su ubicación original.',
-                summary: '',
-                contentText: ''
-            };
+                subfolder: 'Pruebas',
+                reviewReason,
+                decision: {
+                    verdict: 'dudoso',
+                    decidedBy: 'Sin expediente asociado',
+                    reason: reviewReason,
+                    evidence: '',
+                    confidence: 40,
+                    readSource: 'imagen / vídeo / audio',
+                    chars: 0,
+                    signals: {}
+                }
+            });
         }
 
         const fileDateStr = stats.mtime.toISOString().split('T')[0];
@@ -81,10 +138,21 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
             confidence: mediaResult.confidence,
             method: mediaResult.agent,
             isLegalDocument: mediaResult.isLegalDocument,
+            verdict: 'juridico',
             reviewReason: mediaResult.reviewReason,
             summary: mediaResult.summary,
             contentText: `${mediaResult.summary} ${mediaResult.visualDescription || ''} ${originalFilename}`,
-            date: fileDateStr
+            date: fileDateStr,
+            decision: {
+                verdict: 'juridico',
+                decidedBy: mediaResult.agent,
+                reason: mediaResult.reviewReason || 'Asociada a un expediente existente.',
+                evidence: '',
+                confidence: 70,
+                readSource: 'imagen / vídeo / audio',
+                chars: 0,
+                signals: {}
+            }
         };
     }
 
@@ -93,7 +161,10 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
 
     // Paso 1: Agente 1 (Filtro de Privacidad y Relevancia Jurídica)
     const filterRes = await runFilterAgent(docData);
-    if (!filterRes.isLegalDocument) {
+    const decision = buildDecision(filterRes);
+
+    // PERSONAL (reglas fuertes + IA de acuerdo): no se archiva, pero queda registrado cómo se decidió
+    if (filterRes.verdict === 'personal') {
         return {
             casoName: 'Ignorado',
             asunto: GENERAL_ASUNTO,
@@ -105,11 +176,26 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
             confidence: 'alta',
             method: filterRes.agent,
             isLegalDocument: false,
+            verdict: 'personal',
             reviewReason: filterRes.reason,
             summary: filterRes.reason,
             contentText: '',
-            date: stats.mtime.toISOString().split('T')[0]
+            date: stats.mtime.toISOString().split('T')[0],
+            decision
         };
+    }
+
+    // DUDOSO (escaneado sin leer, IA y reglas en desacuerdo, IA no disponible...): nunca se descarta en silencio
+    if (filterRes.verdict === 'dudoso') {
+        return buildReviewAnalysis({
+            originalFilename,
+            ext,
+            stats,
+            type: getDocumentType(ext),
+            subfolder: 'Otros',
+            reviewReason: filterRes.reason,
+            decision
+        });
     }
 
     // Paso 2: Agente 2 (Extractor de Nombre del Caso + Fecha del Caso)
@@ -175,12 +261,14 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
         confidence: confidenceLevel,
         method: `${filterRes.agent} + ${caseRes.agent}`,
         isLegalDocument: true,
+        verdict: 'juridico',
         reviewReason: needsReview
             ? 'Clasificado por Agentes Locales con confianza baja; verificar asignación de expediente.'
             : `Clasificado en localhost por ${caseRes.agent} (Expediente con fecha: ${caseRes.caseFolder}).`,
         summary: summaryText,
         contentText: extractedText.slice(0, 4000),
-        date: caseRes.caseDate
+        date: caseRes.caseDate,
+        decision
     };
 }
 

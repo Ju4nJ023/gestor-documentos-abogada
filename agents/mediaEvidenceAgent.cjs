@@ -71,7 +71,7 @@ async function runMediaEvidenceAgent(filePath, originalFilename, destDir) {
     const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
 
     const knownFolders = getKnownCaseFolders(destDir).filter(
-        folder => !folder.toLowerCase().includes('por clasificar')
+        folder => !/por (clasificar|revisar)/i.test(folder)
     );
     const lowerFilename = normalizeClientCore(originalFilename);
 

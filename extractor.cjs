@@ -84,22 +84,38 @@ function extractLegalHints(text, fileName) {
     const lower = combined.toLowerCase();
     const fileLower = fileNameNoExt.toLowerCase();
 
-    // 0. DETECTAR DOCUMENTOS PERSONALES / NO JURÍDICOS (Para no meterlos nunca por error)
+    // 0. SEÑALES DE DOCUMENTO PERSONAL / NO JURÍDICO.
+    //    Son PISTAS, no veredictos: por sí solas nunca descartan un documento (lo decide el filtro junto con la IA).
+    //    - nonLegalReasons: señales FUERTES (casi inequívocas): el nombre o el título dicen que es un currículum, bases de
+    //      oposición, un título académico o un DNI suelto.
+    //    - weakPersonalSignals: palabras que aparecen en documentos personales pero TAMBIÉN en escritos jurídicos reales
+    //      (p. ej. una carta de despido que cita "experiencia laboral", un burofax con "SEPE"). Solo se informan a la IA.
     const nonLegalReasons = [];
-    if (/\b(cv|curriculum|curr[ií]culum|carta de presentaci[oó]n|experiencia laboral|perfil profesional)\b/i.test(lower)) {
-        nonLegalReasons.push('Currículum / Carta de presentación');
+    const weakPersonalSignals = [];
+    if (/(^|[^a-z0-9])(cv|curriculum|curr[ií]culum)([^a-z0-9]|$)/i.test(fileLower) || /curr[ií]culum\s+vitae/i.test(text)) {
+        nonLegalReasons.push('Currículum (por el nombre o el título del documento)');
     }
-    if (/\b(rhsel|promoci[oó]n interna|turno libre|bases espec[ií]ficas|proceso selectivo|oposici[oó]n|aspirantes)\b/i.test(lower)) {
-        nonLegalReasons.push('Oposiciones / Proceso selectivo RRHH');
+    if (/\b(carta de presentaci[oó]n|experiencia laboral|perfil profesional)\b/i.test(lower)) {
+        weakPersonalSignals.push('Menciona experiencia laboral / perfil profesional / carta de presentación');
     }
-    if (/\b(t[ií]tulos?\s+no\s+universitarios?|ciclo\s+formativo|formaci[oó]n\s+profesional|certificado\s+dam|certificado\s+daw|titulo\s+smr|ies\s+tetu[aá]n)\b/i.test(lower)) {
+    if (/\b(rhsel|promoci[oó]n interna|turno libre|bases espec[ií]ficas|proceso selectivo)\b/i.test(lower)) {
+        nonLegalReasons.push('Bases de oposición / proceso selectivo');
+    }
+    if (/\b(oposici[oó]n|aspirantes)\b/i.test(lower)) {
+        weakPersonalSignals.push('Menciona oposición / aspirantes');
+    }
+    if (/\b(t[ií]tulos?\s+no\s+universitarios?|certificado\s+dam|certificado\s+daw|titulo\s+smr|ies\s+tetu[aá]n)\b/i.test(lower)) {
         nonLegalReasons.push('Título o certificado académico');
     }
+    // "Ciclo formativo" y "formación profesional" también salen en contratos de formación y demandas laborales: solo pista.
+    if (/\b(ciclo\s+formativo|formaci[oó]n\s+profesional)\b/i.test(lower)) {
+        weakPersonalSignals.push('Menciona ciclo formativo / formación profesional');
+    }
     if (/^(dni|nie)\b/i.test(fileLower) && !/\b(caso|demanda|juzgado|cliente)\b/i.test(lower)) {
-        nonLegalReasons.push('Documento de identidad personal suelto');
+        nonLegalReasons.push('Documento de identidad personal suelto (por el nombre)');
     }
     if (/\b(alta demanda de empleo|demanda de empleo|sepe)\b/i.test(lower)) {
-        nonLegalReasons.push('Documento de empleo (SEPE)');
+        weakPersonalSignals.push('Menciona SEPE / demanda de empleo');
     }
 
     // 1. Detectar números de procedimiento / autos (ej. "Autos 123/2026", "Procedimiento Ordinario 45/2025")
@@ -109,6 +125,12 @@ function extractLegalHints(text, fileName) {
     // 2. Detectar Juzgado (ej. "Juzgado de Primera Instancia nº 4 de Madrid")
     const juzgadoMatch = combined.match(/juzgado\s+de\s+[^\n.,;]{5,60}/i);
     const juzgado = juzgadoMatch ? juzgadoMatch[0].trim() : null;
+
+    // Lo que decide aprobar o corroborar un documento se calcula SOLO sobre el texto del documento, nunca sobre su nombre:
+    // un archivo llamado "Juzgado de Madrid - Autos 123/2026" o "demanda contrato" no demuestra nada sobre su contenido.
+    const textLowerOnly = String(text || '').toLowerCase();
+    const juzgadoEnTexto = Boolean(String(text || '').match(/juzgado\s+de\s+[^\n.,;]{5,60}/i));
+    const autosEnTexto = Boolean(String(text || '').match(/(?:autos|procedimiento(?:\s+ordinario)?|juicio(?:\s+verbal|\s+ordinario)?|diligencias\s+previas|rollo)[^\d\n]{0,25}(\d{1,5}\/\d{2,4})/i));
 
     // 3. Detectar DNIs / NIEs mencionados
     const dnis = [...new Set(combined.match(/\b(?:\d{8}[A-Z]|[XYZ]\d{7}[A-Z])\b/gi) || [])];
@@ -134,6 +156,19 @@ function extractLegalHints(text, fileName) {
     if (/\bcontrato\s+de\s+(arrendamiento|compraventa|trabajo|prestaci[oó]n|arras|alquiler|obras?|servicios?)\b/i.test(lower) || /\bcontrato\b/i.test(fileLower)) {
         matchedKeywords.push('contrato');
     }
+
+    // Términos jurídicos DISTINTOS que aparecen en el texto (sin el nombre del archivo). Una palabra que es subcadena de otra
+    // también presente ("juzgado" dentro de "al juzgado", "procurador" dentro de "procuradora") cuenta una sola vez.
+    const textKeywords = strongLegalKeywords.filter(kw => textLowerOnly.includes(kw));
+    if (/\bdemanda\b/i.test(textLowerOnly) && !/\bdemanda\s+de\s+empleo\b/i.test(textLowerOnly)) {
+        textKeywords.push('demanda');
+    }
+    if (/\bcontrato\s+de\s+(arrendamiento|compraventa|trabajo|prestaci[oó]n|arras|alquiler|obras?|servicios?)\b/i.test(textLowerOnly)) {
+        textKeywords.push('contrato');
+    }
+    const distinctTextKeywords = [...new Set(textKeywords)].filter(
+        kw => ![...new Set(textKeywords)].some(other => other !== kw && other.includes(kw))
+    );
 
     // 5. Detectar si el nombre del archivo indica explícitamente un caso de prueba o expediente
     // Ej: "caso paquito.docx", "Demanda_Garcia.pdf", "Contrato_Martinez.docx"
@@ -170,6 +205,14 @@ function extractLegalHints(text, fileName) {
         matchedKeywords: [...new Set(matchedKeywords)],
         hasExplicitFileTrigger,
         nonLegalReasons,
+        weakPersonalSignals,
+        // Evidencia procesal fuerte: juzgado Y número de autos a la vez, EN EL TEXTO. Es lo único que aprueba sin consultar a la IA.
+        strongProcedural: juzgadoEnTexto && autosEnTexto,
+        // Corroboración jurídica: lo mínimo que deben aportar las reglas para que la IA pueda aprobar un documento.
+        // Juzgado, nº de autos o al menos dos términos jurídicos distintos, siempre dentro del texto.
+        // Una sola palabra suelta ("contrato") NO basta: un informe de vida laboral la contiene.
+        legalCorroboration: juzgadoEnTexto || autosEnTexto || distinctTextKeywords.length >= 2,
+        // Pista (NO veredicto): el nombre o las palabras clave sugieren algo jurídico.
         looksLegalByScript,
         suggestedCategory
     };

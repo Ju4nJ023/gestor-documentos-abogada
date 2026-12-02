@@ -12,6 +12,10 @@ const path = require('path');
 
 const GENERAL_ASUNTO = 'General';
 
+// Cliente "virtual" donde se guardan los documentos que el clasificador no sabe asignar con seguridad
+// (escaneados sin leer, IA y reglas en desacuerdo...). Nada se descarta en silencio: queda aquí, pendiente de revisión.
+const REVIEW_CASE_NAME = 'Por Revisar';
+
 const STANDARD_CASE_SUBFOLDERS = [
     'Demandas y Sentencias',
     'Pruebas',
@@ -85,6 +89,7 @@ function buildCaseRelativePath(caseName, asunto, subfolder, fileName) {
 
 module.exports = {
     GENERAL_ASUNTO,
+    REVIEW_CASE_NAME,
     STANDARD_CASE_SUBFOLDERS,
     RESERVED_CATEGORY_NAMES,
     isReservedCategoryName,
