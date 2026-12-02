@@ -5,6 +5,7 @@ const { runFilterAgent } = require('./filterAgent.cjs');
 const { runCaseDateAgent } = require('./caseDateAgent.cjs');
 const { runMediaEvidenceAgent } = require('./mediaEvidenceAgent.cjs');
 const { getKnownCaseFolders } = require('./contextMemory.cjs');
+const { GENERAL_ASUNTO, asuntoFromProcedureNumber } = require('./caseLayout.cjs');
 
 /**
  * Limpia cadenas para nombres de archivo válidos en Windows
@@ -71,6 +72,7 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
 
         return {
             casoName: mediaResult.caseFolder,
+            asunto: GENERAL_ASUNTO, // Las fotos y vídeos no traen número de procedimiento
             subfolder: 'Pruebas',
             originalName: originalFilename,
             newName: newFilename,
@@ -94,6 +96,7 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
     if (!filterRes.isLegalDocument) {
         return {
             casoName: 'Ignorado',
+            asunto: GENERAL_ASUNTO,
             subfolder: 'Otros',
             originalName: originalFilename,
             newName: originalFilename,
@@ -162,6 +165,8 @@ async function analyzeWithMultiAgentLocal(filePath, originalFilename, destDir) {
 
     return {
         casoName: caseRes.caseFolder, // Incluye Nombre del Caso + Fecha: ej. "Caso Gómez Pérez - 2026-07-20"
+        // Asunto = procedimiento del documento ("Autos 123-2026"); sin número de autos, "General"
+        asunto: asuntoFromProcedureNumber(docData.hints.numeroProcedimiento),
         subfolder,
         originalName: originalFilename,
         newName: newFilename,

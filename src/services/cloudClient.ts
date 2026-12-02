@@ -74,6 +74,7 @@ function mapSupabaseRowToFileData(row: any): FileData {
     originalName: row.original_name || row.name,
     type: (row.type as FileType) || 'pdf',
     caseName: row.case_name || 'Por Clasificar',
+    asunto: row.asunto || 'General',
     subfolder: row.subfolder || 'Otros',
     size: row.size || '0.00 MB',
     date: row.date || new Date().toISOString().split('T')[0],
@@ -239,7 +240,7 @@ export async function createCaseUnified(rawCaseName: string): Promise<string> {
  */
 export async function reviewFileUnified(
   fileId: string,
-  payload: { newName: string; caseName: string; subfolder: string; status: 'reviewed' | 'needs_review' }
+  payload: { newName: string; caseName: string; asunto?: string; subfolder: string; status: 'reviewed' | 'needs_review' }
 ) {
   if (hasSameOriginApi) {
     try {
@@ -266,6 +267,7 @@ export async function reviewFileUnified(
       .update({
         name: payload.newName,
         case_name: payload.caseName,
+        ...(payload.asunto ? { asunto: payload.asunto } : {}),
         subfolder: payload.subfolder,
         status: payload.status,
         review_reason: 'Revisado y validado desde la Nube',
@@ -280,6 +282,7 @@ export async function reviewFileUnified(
         id: fileId,
         name: payload.newName,
         caseName: payload.caseName,
+        asunto: payload.asunto,
         subfolder: payload.subfolder,
         status: payload.status
       }
@@ -340,8 +343,17 @@ export async function uploadFilesUnified(fileList: FileList) {
         const body = await response.json().catch(() => null);
         throw new UploadRejectedError(body?.error || 'El servidor rechazó la subida.');
       }
+      // Un error 500 del servidor local es un fallo, no una ausencia del servidor: se avisa y NO se sube por otro camino.
+      if (response.status >= 500) {
+        console.error(`[LexVault] El servidor local respondió con error ${response.status} al subir archivos.`);
+        throw new UploadRejectedError(
+          `El servidor local falló (error ${response.status}) y no se subió nada. Revisa la ventana del servidor e inténtalo de nuevo.`
+        );
+      }
     } catch (error) {
       if (error instanceof ApiAuthenticationError || error instanceof UploadRejectedError) throw error;
+      // El servidor local no responde (PC apagado o sin conexión): se deja un aviso en consola y se usa Supabase.
+      console.warn('[LexVault] No se pudo contactar con el servidor local; se intentará subir a Supabase.', error);
     }
   }
 

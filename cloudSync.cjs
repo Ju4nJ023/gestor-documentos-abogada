@@ -13,7 +13,7 @@ let isSyncing = false;
 /**
  * Normaliza una ruta para que sea segura como clave en Supabase Storage (sin tildes ni caracteres especiales)
  */
-function toSafeStorageKey(caseName, subfolder, fileName) {
+function toSafeStorageKey(caseName, subfolder, fileName, asunto = 'General') {
     const cleanPart = (str) =>
         String(str || 'General')
             .normalize('NFD')
@@ -22,7 +22,12 @@ function toSafeStorageKey(caseName, subfolder, fileName) {
             .replace(/_+/g, '_')
             .replace(/^_+|_+$/g, '');
 
-    return `${cleanPart(caseName)}/${cleanPart(subfolder)}/${cleanPart(fileName)}`;
+    // Cliente / Asunto / Categor\u00eda / archivo, igual que en el disco.
+    // Con `asunto === null` se devuelve la clave antigua (Cliente / Categor\u00eda / archivo), que usa la migraci\u00f3n para limpiar la nube.
+    if (asunto === null) {
+        return `${cleanPart(caseName)}/${cleanPart(subfolder)}/${cleanPart(fileName)}`;
+    }
+    return `${cleanPart(caseName)}/${cleanPart(asunto)}/${cleanPart(subfolder)}/${cleanPart(fileName)}`;
 }
 
 /**
@@ -150,6 +155,64 @@ function getMimeType(filePath) {
     return mimeTypes[ext] || 'application/octet-stream';
 }
 
+// --- LÍMITE DE ESPACIO EN LA NUBE ---
+// Por defecto 5 GB (se puede cambiar con CLOUD_MAX_GB en .env). Al llegar al límite no se suben más archivos.
+const CLOUD_LIMIT_BYTES = (Number(getSecret('CLOUD_MAX_GB')) || 5) * 1024 * 1024 * 1024;
+const CLOUD_WARNING_RATIO = 0.9;
+const USAGE_CACHE_MS = 30 * 1000;
+let cachedUsage = { bytes: 0, at: 0 };
+
+function parseSizeToBytes(size) {
+    const match = /^([\d.,]+)\s*(KB|MB|GB)$/i.exec(String(size || '').trim());
+    if (!match) return 0;
+    const value = parseFloat(match[1].replace(',', '.'));
+    if (!Number.isFinite(value)) return 0;
+    const unit = match[2].toUpperCase();
+    const multiplier = unit === 'GB' ? 1024 ** 3 : (unit === 'MB' ? 1024 ** 2 : 1024);
+    return Math.round(value * multiplier);
+}
+
+/**
+ * Espacio ocupado en la nube, sumando el tamaño de los documentos registrados en Supabase (con caché de 30 s).
+ */
+async function getCloudUsageBytes(supabase, { forceRefresh = false } = {}) {
+    if (!forceRefresh && Date.now() - cachedUsage.at < USAGE_CACHE_MS) return cachedUsage.bytes;
+
+    const pageSize = 1000;
+    let total = 0;
+    for (let from = 0; ; from += pageSize) {
+        const { data, error } = await supabase.from('documents').select('size').range(from, from + pageSize - 1);
+        if (error) throw error;
+        for (const row of data) total += parseSizeToBytes(row.size);
+        if (data.length < pageSize) break;
+    }
+    cachedUsage = { bytes: total, at: Date.now() };
+    return total;
+}
+
+function resetCloudUsageCache() {
+    cachedUsage = { bytes: 0, at: 0 };
+}
+
+/**
+ * Lanza un error si subir `incomingBytes` más superaría el límite de la nube.
+ * `replacedBytes` es lo que ya ocupaba ese mismo documento en la nube (al volver a sincronizarlo no cuenta dos veces).
+ */
+async function assertCloudHasRoom(supabase, incomingBytes, replacedBytes = 0) {
+    const used = await getCloudUsageBytes(supabase);
+    const projected = used - replacedBytes + incomingBytes;
+    const toMb = bytes => (bytes / (1024 * 1024)).toFixed(0);
+    if (projected > CLOUD_LIMIT_BYTES) {
+        throw new Error(
+            `Límite de la nube alcanzado: ocupa ${toMb(used)} MB de ${toMb(CLOUD_LIMIT_BYTES)} MB y este archivo no cabe. ` +
+            'Libera espacio o amplía el plan antes de seguir sincronizando.'
+        );
+    }
+    if (projected > CLOUD_LIMIT_BYTES * CLOUD_WARNING_RATIO) {
+        console.warn(`☁️ [Aviso Nube] La nube está al ${Math.round((projected / CLOUD_LIMIT_BYTES) * 100)}% de su límite (${toMb(projected)} MB de ${toMb(CLOUD_LIMIT_BYTES)} MB).`);
+    }
+}
+
 /**
  * Sincroniza una carpeta de Caso con la tabla `cases` en Supabase
  */
@@ -181,7 +244,7 @@ async function syncFileToCloud(fileRecord) {
         await syncCaseToCloud(fileRecord.caseName);
 
         let publicUrl = fileRecord.publicUrl || '';
-        const storagePath = toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name);
+        const storagePath = toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name, fileRecord.asunto);
 
         // Subir binario a Supabase Storage si existe en disco y pesa menos de 48 MB (límite plan gratuito Supabase = 50MB)
         // Si el binario no se puede subir, NO se registra el documento como sincronizado:
@@ -191,6 +254,10 @@ async function syncFileToCloud(fileRecord) {
             if (stats.size > 48 * 1024 * 1024) {
                 throw new Error(`El archivo supera 48 MB y no se ha subido a la nube.`);
             }
+            // Comprobar que cabe en la nube antes de subir; si el documento ya estaba, su tamaño anterior no se cuenta dos veces.
+            const { data: existingRow } = await supabase.from('documents').select('size').eq('id', fileRecord.id).maybeSingle();
+            await assertCloudHasRoom(supabase, stats.size, parseSizeToBytes(existingRow && existingRow.size));
+
             const fileBuffer = fs.readFileSync(fileRecord.fullPath);
             const contentType = getMimeType(fileRecord.fullPath);
 
@@ -210,6 +277,8 @@ async function syncFileToCloud(fileRecord) {
             if (urlData && urlData.publicUrl) {
                 publicUrl = urlData.publicUrl;
             }
+            // Actualizar el espacio usado en memoria para no consultar la nube en cada archivo de una sincronización larga.
+            cachedUsage.bytes += stats.size - parseSizeToBytes(existingRow && existingRow.size);
         }
 
         // Guardar fila en la tabla `documents`
@@ -219,6 +288,7 @@ async function syncFileToCloud(fileRecord) {
             original_name: fileRecord.originalName || fileRecord.name,
             type: fileRecord.type || 'pdf',
             case_name: fileRecord.caseName || 'Por Clasificar',
+            asunto: fileRecord.asunto || 'General',
             subfolder: fileRecord.subfolder || 'Otros',
             size: fileRecord.size || '0.00 MB',
             date: fileRecord.date || new Date().toISOString().split('T')[0],
@@ -242,8 +312,13 @@ async function syncFileToCloud(fileRecord) {
         lastSyncError = null;
         return true;
     } catch (err) {
-        lastSyncError = err.message;
-        console.warn(`☁️ [Aviso Nube] Error al sincronizar "${fileRecord.name}": ${err.message}`);
+        // Si la tabla de Supabase es anterior a la estructura por asuntos, falta la columna `asunto`.
+        const missingAsuntoColumn = /asunto/i.test(err.message) && /column/i.test(err.message);
+        const message = missingAsuntoColumn
+            ? 'La tabla de Supabase aún no tiene la columna "asunto". Ejecuta de nuevo supabase_setup.sql en el editor SQL de Supabase y vuelve a sincronizar.'
+            : err.message;
+        lastSyncError = message;
+        console.warn(`☁️ [Aviso Nube] Error al sincronizar "${fileRecord.name}": ${message}`);
         return false;
     }
 }
@@ -259,12 +334,15 @@ async function deleteFileFromCloud(fileRecord, options = {}) {
         // Supabase no lanza excepciones: devuelve el fallo en `error`. Hay que mirarlo para no dar por bueno un borrado fallido.
         // `keepStorageObject` evita borrar el archivo cuando el documento nuevo usa la misma clave de Storage (p. ej. al renombrar solo tildes).
         if (!options.keepStorageObject) {
-            const storagePath = toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name);
+            // `storagePath` permite indicar una clave concreta (la migración borra la clave antigua, sin asunto).
+            const storagePath = options.storagePath
+                || toSafeStorageKey(fileRecord.caseName, fileRecord.subfolder, fileRecord.name, fileRecord.asunto);
             const { error: storageError } = await supabase.storage.from(BUCKET_NAME).remove([storagePath]);
             if (storageError) throw storageError;
         }
         const { error: dbError } = await supabase.from('documents').delete().eq('id', fileRecord.id);
         if (dbError) throw dbError;
+        resetCloudUsageCache(); // El espacio ocupado ha cambiado: se vuelve a calcular en la próxima subida.
         lastSyncTime = new Date().toISOString();
         return true;
     } catch (err) {
@@ -335,6 +413,9 @@ function getCloudStatus() {
     return {
         configured: hasSupabaseConfig(),
         supabaseUrl: url || '',
+        // Último espacio conocido de la nube (0 hasta la primera sincronización) y su límite.
+        usedBytes: cachedUsage.bytes,
+        limitBytes: CLOUD_LIMIT_BYTES,
         isSyncing,
         lastSyncTime,
         lastSyncError
@@ -343,6 +424,10 @@ function getCloudStatus() {
 
 module.exports = {
     toSafeStorageKey,
+    parseSizeToBytes,
+    assertCloudHasRoom,
+    resetCloudUsageCache,
+    CLOUD_LIMIT_BYTES,
     getSupabase,
     reloadSupabaseClient,
     updateEnvCredentials,

@@ -7,16 +7,18 @@ import { fetchCasesUnified, createCaseUnified } from '../services/cloudClient';
 interface SidebarProps {
   files: FileData[];
   selectedCase: string | null;
+  selectedAsunto: string | null;
   selectedSubfolder: string | null;
   filterOnlyReview: boolean;
-  onSelectFolder: (caseName: string | null, subfolder: string | null) => void;
+  onSelectFolder: (caseName: string | null, asunto: string | null, subfolder: string | null) => void;
   onToggleReviewFilter: (onlyReview: boolean) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ 
   files, 
-  selectedCase, 
-  selectedSubfolder, 
+  selectedCase,
+  selectedAsunto,
+  selectedSubfolder,
   filterOnlyReview,
   onSelectFolder,
   onToggleReviewFilter
@@ -48,7 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       setIsCreatingCase(false);
       if (createdName) {
         onToggleReviewFilter(false);
-        onSelectFolder(createdName, null);
+        onSelectFolder(createdName, null, null);
       }
     } catch (_) {}
   };
@@ -79,7 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`nav-item ${selectedCase === null && !filterOnlyReview ? 'active' : ''}`}
           onClick={() => {
             onToggleReviewFilter(false);
-            onSelectFolder(null, null);
+            onSelectFolder(null, null, null);
           }}
         >
           <FolderClosed size={18} />
@@ -186,16 +188,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const isExpanded = expandedCases[caseName] ?? true; // Abierto por defecto
             const caseFiles = files.filter(f => f.caseName === caseName);
             const caseReviewCount = caseFiles.filter(f => f.status === 'needs_review').length;
-            const caseSubfolders = Array.from(new Set(caseFiles.map(f => f.subfolder)));
+            // Asuntos (procedimientos) del cliente: el de "General" va al final
+            const caseAsuntos = Array.from(new Set(caseFiles.map(f => f.asunto || 'General')))
+              .sort((a, b) => (a === 'General' ? 1 : b === 'General' ? -1 : a.localeCompare(b)));
 
             return (
               <div key={caseName} className="case-group">
-                <div 
-                  className={`nav-item case-header ${selectedCase === caseName && !selectedSubfolder && !filterOnlyReview ? 'active' : ''}`}
+                <div
+                  className={`nav-item case-header ${selectedCase === caseName && !selectedAsunto && !selectedSubfolder && !filterOnlyReview ? 'active' : ''}`}
                   onClick={() => {
                     toggleCase(caseName);
                     onToggleReviewFilter(false);
-                    onSelectFolder(caseName, null);
+                    onSelectFolder(caseName, null, null);
                   }}
                 >
                   {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
@@ -212,26 +216,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 
                 {isExpanded && (
                   <div className="subfolders-list">
-                    {caseSubfolders.map(sub => {
-                      const subFiles = caseFiles.filter(f => f.subfolder === sub);
-                      const subReviewCount = subFiles.filter(f => f.status === 'needs_review').length;
+                    {caseAsuntos.map(asunto => {
+                      const asuntoFiles = caseFiles.filter(f => (f.asunto || 'General') === asunto);
+                      const asuntoReviewCount = asuntoFiles.filter(f => f.status === 'needs_review').length;
+                      const asuntoSubfolders = Array.from(new Set(asuntoFiles.map(f => f.subfolder)));
 
                       return (
-                        <div 
-                          key={sub}
-                          className={`nav-item subfolder-item ${selectedCase === caseName && selectedSubfolder === sub && !filterOnlyReview ? 'active' : ''}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleReviewFilter(false);
-                            onSelectFolder(caseName, sub);
-                          }}
-                        >
-                          <div className="tree-line"></div>
-                          <FolderClosed size={15} />
-                          <span className="subfolder-text">{sub}</span>
-                          {subReviewCount > 0 && (
-                            <span className="sidebar-count-badge warning-mini">{subReviewCount}</span>
-                          )}
+                        <div key={asunto}>
+                          <div
+                            className={`nav-item subfolder-item ${selectedCase === caseName && selectedAsunto === asunto && !selectedSubfolder && !filterOnlyReview ? 'active' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleReviewFilter(false);
+                              onSelectFolder(caseName, asunto, null);
+                            }}
+                          >
+                            <div className="tree-line"></div>
+                            <Folder size={15} />
+                            <span className="subfolder-text">{asunto}</span>
+                            {asuntoReviewCount > 0 ? (
+                              <span className="sidebar-count-badge warning-mini">{asuntoReviewCount}</span>
+                            ) : (
+                              <span className="sidebar-count-badge neutral-mini">{asuntoFiles.length}</span>
+                            )}
+                          </div>
+
+                          {asuntoSubfolders.map(sub => {
+                            const subFiles = asuntoFiles.filter(f => f.subfolder === sub);
+                            const subReviewCount = subFiles.filter(f => f.status === 'needs_review').length;
+
+                            return (
+                              <div
+                                key={sub}
+                                style={{ marginLeft: 18 }}
+                                className={`nav-item subfolder-item ${selectedCase === caseName && selectedAsunto === asunto && selectedSubfolder === sub && !filterOnlyReview ? 'active' : ''}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleReviewFilter(false);
+                                  onSelectFolder(caseName, asunto, sub);
+                                }}
+                              >
+                                <div className="tree-line"></div>
+                                <FolderClosed size={15} />
+                                <span className="subfolder-text">{sub}</span>
+                                {subReviewCount > 0 && (
+                                  <span className="sidebar-count-badge warning-mini">{subReviewCount}</span>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       );
                     })}

@@ -79,7 +79,7 @@ export const FileCard: React.FC<FileCardProps> = ({ file, index, onView, onDelet
             Origen: {file.originalName}
           </p>
         )}
-        <p className="file-category">{file.caseName} / {file.subfolder}</p>
+        <p className="file-category">{file.caseName} / {file.asunto || 'General'} / {file.subfolder}</p>
         {file.summary && (
           <p
             className="file-summary-snippet"

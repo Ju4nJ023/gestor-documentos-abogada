@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS public.documents (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.documents ADD COLUMN IF NOT EXISTS asunto TEXT NOT NULL DEFAULT 'General';
+
 GRANT USAGE ON SCHEMA public TO service_role;
 REVOKE ALL ON TABLE public.cases FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.documents FROM PUBLIC, anon, authenticated;

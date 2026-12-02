@@ -27,6 +27,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
 }) => {
   const [editedName, setEditedName] = useState(file.name);
   const [editedCase, setEditedCase] = useState(file.caseName);
+  const [editedAsunto, setEditedAsunto] = useState(file.asunto || 'General');
   const [editedSubfolder, setEditedSubfolder] = useState(file.subfolder);
   const [availableCases, setAvailableCases] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -100,6 +101,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
       const resData = await reviewFileUnified(file.id, {
         newName: editedName,
         caseName: editedCase,
+        asunto: editedAsunto.trim() || 'General',
         subfolder: editedSubfolder,
         status: 'reviewed'
       });
@@ -108,6 +110,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
         id: resData.file?.id || file.id,
         name: resData.file?.name || editedName,
         caseName: resData.file?.caseName || editedCase,
+        asunto: resData.file?.asunto || editedAsunto.trim() || 'General',
         subfolder: resData.file?.subfolder || editedSubfolder,
         status: 'reviewed',
         reviewReason: 'Revisado y validado por la letrada'
@@ -277,7 +280,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
               )}
             </div>
             <span className="modal-subtitle">
-              {file.caseName} • {file.subfolder} • {file.size} • {file.date}
+              {file.caseName} • {file.asunto || 'General'} • {file.subfolder} • {file.size} • {file.date}
             </span>
           </div>
           
@@ -401,6 +404,18 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
                   <option value="Caso Paquito" />
                 </datalist>
               </div>
+            </div>
+
+            <div className="form-group">
+              <label>Asunto / Procedimiento</label>
+              <input
+                type="text"
+                className="input-field"
+                value={editedAsunto}
+                onChange={e => setEditedAsunto(e.target.value)}
+                placeholder="General o Autos 123-2026"
+              />
+              <span className="input-hint">Una subcarpeta por procedimiento del cliente. Sin número de autos, usa "General".</span>
             </div>
 
             <div className="form-group">

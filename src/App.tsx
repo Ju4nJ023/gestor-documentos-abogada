@@ -19,6 +19,7 @@ function App() {
   const [showCloudModal, setShowCloudModal] = useState<boolean>(false);
   
   const [selectedCase, setSelectedCase] = useState<string | null>(null);
+  const [selectedAsunto, setSelectedAsunto] = useState<string | null>(null);
   const [selectedSubfolder, setSelectedSubfolder] = useState<string | null>(null);
   const [filterOnlyReview, setFilterOnlyReview] = useState<boolean>(false);
   
@@ -48,8 +49,9 @@ function App() {
     return () => clearInterval(intervalId);
   }, []);
 
-  const handleSelectFolder = (caseName: string | null, subfolder: string | null) => {
+  const handleSelectFolder = (caseName: string | null, asunto: string | null, subfolder: string | null) => {
     setSelectedCase(caseName);
+    setSelectedAsunto(asunto);
     setSelectedSubfolder(subfolder);
     if (caseName !== null) {
       setFilterOnlyReview(false);
@@ -60,6 +62,7 @@ function App() {
     setFilterOnlyReview(onlyReview);
     if (onlyReview) {
       setSelectedCase(null);
+      setSelectedAsunto(null);
       setSelectedSubfolder(null);
     }
   };
@@ -100,11 +103,12 @@ function App() {
     return files.filter(file => {
       if (filterOnlyReview && file.status !== 'needs_review') return false;
       const matchesCase = selectedCase ? file.caseName === selectedCase : true;
+      const matchesAsunto = selectedAsunto ? (file.asunto || 'General') === selectedAsunto : true;
       const matchesSubfolder = selectedSubfolder ? file.subfolder === selectedSubfolder : true;
       const matchesType = activeType ? file.type === activeType : true;
 
       if (queryTerms.length === 0) {
-        return matchesCase && matchesSubfolder && matchesType;
+        return matchesCase && matchesAsunto && matchesSubfolder && matchesType;
       }
 
       const searchableContent = normalizeSearchText(
@@ -112,6 +116,7 @@ function App() {
           file.name,
           file.originalName,
           file.caseName,
+          file.asunto,
           file.subfolder,
           file.summary,
           file.contentText,
@@ -126,14 +131,15 @@ function App() {
       // Al escribir en el buscador, buscamos en todos los expedientes (respetando solo filtro de tipo si está activo)
       return matchesType && matchesSearch;
     });
-  }, [files, selectedCase, selectedSubfolder, searchQuery, activeType, filterOnlyReview]);
+  }, [files, selectedCase, selectedAsunto, selectedSubfolder, searchQuery, activeType, filterOnlyReview]);
 
   const getPageTitle = () => {
     if (searchQuery.trim() !== '') return `Resultados de búsqueda: "${searchQuery}"`;
     if (filterOnlyReview) return 'Documentos y Pruebas Pendientes de Revisar';
     if (!selectedCase) return 'Todos los Archivos';
-    if (selectedCase && !selectedSubfolder) return selectedCase;
-    return `${selectedCase} / ${selectedSubfolder}`;
+    if (selectedCase && !selectedAsunto) return selectedCase;
+    if (selectedCase && !selectedSubfolder) return `${selectedCase} / ${selectedAsunto}`;
+    return `${selectedCase} / ${selectedAsunto} / ${selectedSubfolder}`;
   };
 
   const getConnectionLabel = () => {
@@ -147,6 +153,7 @@ function App() {
         <Sidebar 
           files={files}
           selectedCase={selectedCase}
+          selectedAsunto={selectedAsunto}
           selectedSubfolder={selectedSubfolder}
           filterOnlyReview={filterOnlyReview}
           onSelectFolder={handleSelectFolder} 

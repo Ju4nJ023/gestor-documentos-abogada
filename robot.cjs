@@ -28,6 +28,11 @@ const {
     STANDARD_CASE_SUBFOLDERS
 } = require('./agents/folderExecutorAgent.cjs');
 const {
+    GENERAL_ASUNTO,
+    isReservedCategoryName,
+    parseCaseRelativePath
+} = require('./agents/caseLayout.cjs');
+const {
     ensureLocalOllamaRunning
 } = require('./agents/localOllamaClient.cjs');
 const {
@@ -80,6 +85,8 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB por archivo
 const MAX_UPLOAD_FILES = 25;
+// Tope total de una misma subida (todos los archivos juntos). Se puede cambiar con MAX_UPLOAD_BATCH_MB en .env.
+const MAX_UPLOAD_BATCH_BYTES = (Number(getSecret('MAX_UPLOAD_BATCH_MB')) || 1024) * 1024 * 1024; // 1 GB por defecto
 
 // Configuración de multer para subida manual temporal
 const upload = multer({
@@ -210,6 +217,7 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
 
     console.log(`✅ Análisis Multi-Agente completado (${analysis.method}):`);
     console.log(`   📂 Carpeta Caso + Fecha: "${analysis.casoName}" (Confianza: ${analysis.confidence})`);
+    console.log(`   🗂️  Asunto: "${analysis.asunto || GENERAL_ASUNTO}"`);
     console.log(`   📁 Subcarpeta destino: "${analysis.subfolder}"`);
     console.log(`   🏷️  Nuevo nombre estandarizado: "${analysis.newName}"`);
 
@@ -220,7 +228,8 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
         DEST_DIR,
         analysis.casoName,
         analysis.subfolder,
-        analysis.newName
+        analysis.newName,
+        analysis.asunto || GENERAL_ASUNTO
     );
 
     if (moved) {
@@ -233,6 +242,7 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
                 originalName: originalFilename,
                 newName: finalFilename,
                 caseName: analysis.casoName,
+                asunto: analysis.asunto || GENERAL_ASUNTO,
                 subfolder: analysis.subfolder,
                 type: analysis.type,
                 status: analysis.status,
@@ -377,9 +387,10 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
             arrayOfFiles = getAllFiles(fullPath, arrayOfFiles);
         } else {
             const relativePath = path.relative(DEST_DIR, fullPath);
-            const parts = relativePath.split(path.sep);
-            const casoName = parts[0] || 'Desconocido';
-            const subfolder = parts.length > 2 ? parts[1] : 'Otros';
+            // Cliente / Asunto / Categoría / archivo (también entiende la estructura antigua Cliente / Categoría / archivo)
+            const layout = parseCaseRelativePath(relativePath);
+            const casoName = layout.caseName;
+            const subfolder = layout.subfolder;
             const ext = path.extname(item).toLowerCase();
 
             let type = 'file';
@@ -399,6 +410,7 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
                 originalName: meta.originalName || item,
                 type: type,
                 caseName: meta.caseName || casoName,
+                asunto: layout.asunto, // La ruta en disco manda: si alguien mueve el archivo a mano, el asunto sigue siendo el real
                 subfolder: meta.subfolder || subfolder,
                 size: (stats.size / (1024 * 1024)).toFixed(2) + ' MB',
                 date: meta.date || stats.mtime.toISOString().split('T')[0],
@@ -580,8 +592,16 @@ app.put('/api/files/:id/review', (req, res) => {
     }
 
     try {
-        const { newName, caseName, subfolder, status } = req.body || {};
+        const { newName, caseName, asunto, subfolder, status } = req.body || {};
+        const currentLayout = parseCaseRelativePath(path.relative(DEST_DIR, filePath));
         const targetCase = validateFolderSegment(caseName, 'El nombre del caso');
+        // Si no se indica asunto, el documento conserva el que ya tiene.
+        const targetAsunto = (asunto === undefined || asunto === null || asunto === '')
+            ? currentLayout.asunto
+            : validateFolderSegment(asunto, 'El asunto');
+        if (isReservedCategoryName(targetAsunto)) {
+            return res.status(400).json({ error: 'El asunto no puede llamarse igual que una categoría.' });
+        }
         const targetSubfolder = validateFolderSegment(subfolder, 'La carpeta');
         if (!STANDARD_CASE_SUBFOLDERS.includes(targetSubfolder) && targetSubfolder !== 'Otros') {
             return res.status(400).json({ error: 'La carpeta seleccionada no es una categoría admitida.' });
@@ -610,7 +630,8 @@ app.put('/api/files/:id/review', (req, res) => {
         }
 
         const newCaseDir = path.join(DEST_DIR, targetCase);
-        const newSubfolderDir = path.join(newCaseDir, targetSubfolder);
+        const newAsuntoDir = path.join(newCaseDir, targetAsunto);
+        const newSubfolderDir = path.join(newAsuntoDir, targetSubfolder);
         fs.mkdirSync(newSubfolderDir, { recursive: true });
         const newFullPath = path.join(newSubfolderDir, targetFilename);
         const rootRealPath = fs.realpathSync(DEST_DIR);
@@ -632,6 +653,7 @@ app.put('/api/files/:id/review', (req, res) => {
             id: newId,
             newName: targetFilename,
             caseName: targetCase,
+            asunto: targetAsunto,
             subfolder: targetSubfolder,
             status: status || 'reviewed',
             reviewReason: status === 'reviewed' ? 'Revisado y validado por la letrada' : (prevMeta.reviewReason || 'Pendiente de revisión'),
@@ -658,10 +680,15 @@ app.put('/api/files/:id/review', (req, res) => {
         // Primero se retira lo anterior y DESPUÉS se sube lo nuevo, en orden: antes se hacían a la vez
         // y, si la clave de Storage coincidía (p. ej. al cambiar solo tildes), el borrado podía eliminar el archivo recién subido.
         if (hasSupabaseConfig()) {
-            const oldCaseName = prevMeta.caseName || oldRel.split(path.sep)[0];
-            const oldSubfolder = prevMeta.subfolder || 'Otros';
-            const sameStorageKey = toSafeStorageKey(oldCaseName, oldSubfolder, currentFilename)
-                === toSafeStorageKey(targetCase, targetSubfolder, targetFilename);
+            const oldCaseName = prevMeta.caseName || currentLayout.caseName;
+            const oldAsunto = currentLayout.asunto;
+            const oldSubfolder = prevMeta.subfolder || currentLayout.subfolder;
+            // Un archivo aún sin migrar se subió a la nube con la clave antigua (sin asunto): hay que borrar ESA, no la nueva.
+            const oldStorageKey = toSafeStorageKey(
+                oldCaseName, oldSubfolder, currentFilename, currentLayout.legacy ? null : oldAsunto
+            );
+            const sameStorageKey = oldStorageKey
+                === toSafeStorageKey(targetCase, targetSubfolder, targetFilename, targetAsunto);
             const stats = fs.statSync(newFullPath);
             const cloudRecord = {
                 ...updatedEntry,
@@ -675,8 +702,9 @@ app.put('/api/files/:id/review', (req, res) => {
                         id: req.params.id,
                         name: currentFilename,
                         caseName: oldCaseName,
+                        asunto: oldAsunto,
                         subfolder: oldSubfolder
-                    }, { keepStorageObject: sameStorageKey });
+                    }, { keepStorageObject: sameStorageKey, storagePath: oldStorageKey });
                     if (!removed) {
                         console.warn(`☁️ El documento anterior "${currentFilename}" sigue en la nube; revisa el estado de sincronización.`);
                     }
@@ -697,6 +725,7 @@ app.put('/api/files/:id/review', (req, res) => {
                 id: newId,
                 name: targetFilename,
                 caseName: targetCase,
+                asunto: targetAsunto,
                 subfolder: targetSubfolder,
                 status: status || 'reviewed'
             }
@@ -724,7 +753,7 @@ app.delete('/api/files/:id', (req, res) => {
         const metadata = loadMetadata();
         const rel = path.relative(DEST_DIR, filePath);
         const prevMeta = metadata[rel] || {};
-        const oldParts = rel.split(path.sep);
+        const oldLayout = parseCaseRelativePath(rel);
 
         fs.renameSync(filePath, trashPath);
         delete metadata[rel];
@@ -744,8 +773,17 @@ app.delete('/api/files/:id', (req, res) => {
             deleteFileFromCloud({
                 id: req.params.id,
                 name: path.basename(filePath),
-                caseName: prevMeta.caseName || oldParts[0] || 'General',
-                subfolder: prevMeta.subfolder || oldParts[1] || 'Otros'
+                caseName: prevMeta.caseName || oldLayout.caseName,
+                asunto: oldLayout.asunto,
+                subfolder: prevMeta.subfolder || oldLayout.subfolder
+            }, {
+                // Un archivo aún sin migrar se subió con la clave antigua (sin asunto)
+                storagePath: toSafeStorageKey(
+                    prevMeta.caseName || oldLayout.caseName,
+                    prevMeta.subfolder || oldLayout.subfolder,
+                    path.basename(filePath),
+                    oldLayout.legacy ? null : oldLayout.asunto
+                )
             }).then(removed => {
                 if (!removed) {
                     console.warn(`☁️ "${path.basename(filePath)}" sigue en la nube; revisa el estado de sincronización.`);
@@ -765,6 +803,18 @@ app.delete('/api/files/:id', (req, res) => {
 // 7. Subida manual directa de archivos (drag and drop en la web)
 // Si multer rechaza la subida (archivo demasiado grande o demasiados archivos), se responde con un mensaje claro en JSON.
 function receiveUploads(req, res, next) {
+    // Si el navegador declara el tamaño total y supera el tope, se rechaza antes de guardar nada en disco.
+    // Si no declara el tamaño (subida "por partes"), no se puede aplicar el tope total, así que se rechaza.
+    // El navegador siempre envía el tamaño al subir archivos desde la web de LexVault.
+    if (req.headers['content-length'] === undefined) {
+        return res.status(411).json({ error: 'La subida debe indicar su tamaño total (Content-Length).' });
+    }
+    const declaredBytes = Number(req.headers['content-length']);
+    if (!Number.isFinite(declaredBytes) || declaredBytes > MAX_UPLOAD_BATCH_BYTES) {
+        return res.status(413).json({
+            error: `La subida completa supera el límite de ${Math.round(MAX_UPLOAD_BATCH_BYTES / (1024 * 1024))} MB. Súbela en varias partes.`
+        });
+    }
     upload.array('files')(req, res, (error) => {
         if (!error) return next();
         if (error instanceof multer.MulterError) {
@@ -822,6 +872,7 @@ app.post('/api/upload', receiveUploads, async (req, res) => {
             failures
         });
     } catch (err) {
+        console.error('❌ [Subida] Error interno al procesar la subida manual:', err);
         res.status(500).json({ error: err.message });
     }
 });

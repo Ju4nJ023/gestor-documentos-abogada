@@ -10,6 +10,8 @@ export interface FileData {
   originalName?: string;
   type: FileType;
   caseName: string;
+  /** Procedimiento dentro del cliente: "Autos 123-2026" o "General". Estructura: Cliente / Asunto / Categoría. */
+  asunto?: string;
   subfolder: Subfolder;
   size: string;
   date: string;

@@ -133,8 +133,10 @@ test('protects document routes and restricts file IDs to the document directory'
         });
         assert.equal(validEditResponse.status, 200);
         const editedFile = (await validEditResponse.json()).file;
-        const editedPath = path.join(documentDirectory, 'Caso de prueba', 'Pruebas', 'documento_revisado.pdf');
+        // Estructura actual: Cliente / Asunto / Categoría. Sin indicar asunto, un archivo antiguo pasa a "General".
+        const editedPath = path.join(documentDirectory, 'Caso de prueba', 'General', 'Pruebas', 'documento_revisado.pdf');
         assert.equal(fs.existsSync(editedPath), true);
+        assert.equal(editedFile.asunto, 'General');
 
         fs.writeFileSync(path.join(path.dirname(editedPath), 'ya_existe.pdf'), 'keep this file');
         const collisionResponse = await request(`/api/files/${editedFile.id}/review`, {
@@ -150,20 +152,55 @@ test('protects document routes and restricts file IDs to the document directory'
         assert.equal(collisionResponse.status, 409);
         assert.equal(fs.readFileSync(path.join(path.dirname(editedPath), 'ya_existe.pdf'), 'utf8'), 'keep this file');
 
+        // Un asunto no puede llamarse como una categoría (se confundiría con la estructura de carpetas).
+        const reservedAsuntoResponse = await request(`/api/files/${editedFile.id}/review`, {
+            method: 'PUT',
+            headers: editHeaders,
+            body: JSON.stringify({
+                caseName: 'Caso de prueba',
+                asunto: 'Pruebas',
+                subfolder: 'Pruebas',
+                status: 'reviewed'
+            })
+        });
+        assert.equal(reservedAsuntoResponse.status, 400);
+
+        // En Windows "pruebas" y "Pruebas" son la misma carpeta: también se rechaza en minúsculas.
+        const lowerReservedResponse = await request(`/api/files/${editedFile.id}/review`, {
+            method: 'PUT',
+            headers: editHeaders,
+            body: JSON.stringify({
+                caseName: 'Caso de prueba',
+                asunto: 'pruebas',
+                subfolder: 'Pruebas',
+                status: 'reviewed'
+            })
+        });
+        assert.equal(lowerReservedResponse.status, 400);
+
         const secondEditResponse = await request(`/api/files/${editedFile.id}/review`, {
             method: 'PUT',
             headers: editHeaders,
             body: JSON.stringify({
                 newName: 'documento actualizado',
                 caseName: 'Caso de prueba',
+                asunto: 'Autos 123-2026',
                 subfolder: 'Pruebas',
                 status: 'reviewed'
             })
         });
         assert.equal(secondEditResponse.status, 200);
-        const updatedPath = path.join(documentDirectory, 'Caso de prueba', 'Pruebas', 'documento_actualizado.pdf');
+        const updatedPath = path.join(documentDirectory, 'Caso de prueba', 'Autos 123-2026', 'Pruebas', 'documento_actualizado.pdf');
         assert.equal(fs.existsSync(updatedPath), true);
         const updatedFile = (await secondEditResponse.json()).file;
+        assert.equal(updatedFile.asunto, 'Autos 123-2026');
+
+        // El listado informa del asunto de cada documento.
+        const relistedResponse = await request('/api/files', { headers: { Cookie: sessionCookie } });
+        const relisted = await relistedResponse.json();
+        const relistedFile = relisted.find(file => file.name === 'documento_actualizado.pdf');
+        assert.equal(relistedFile.asunto, 'Autos 123-2026');
+        assert.equal(relistedFile.subfolder, 'Pruebas');
 
         fs.writeFileSync(metadataFile, '{ invalid json');
         const failedMetadataEdit = await request(`/api/files/${updatedFile.id}/review`, {
@@ -178,7 +215,7 @@ test('protects document routes and restricts file IDs to the document directory'
         });
         assert.equal(failedMetadataEdit.status, 500);
         assert.equal(fs.existsSync(updatedPath), true);
-        assert.equal(fs.existsSync(path.join(documentDirectory, 'Caso diferente', 'Pruebas', 'no_mover.pdf')), false);
+        assert.equal(fs.existsSync(path.join(documentDirectory, 'Caso diferente', 'Autos 123-2026', 'Pruebas', 'no_mover.pdf')), false);
         fs.unlinkSync(metadataFile);
 
         const missingCsrfResponse = await request('/api/cloud/sync', {

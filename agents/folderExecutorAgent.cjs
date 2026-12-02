@@ -1,15 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 
-const delay = ms => new Promise(res => setTimeout(res, ms));
+const {
+    GENERAL_ASUNTO,
+    STANDARD_CASE_SUBFOLDERS,
+    isReservedCategoryName
+} = require('./caseLayout.cjs');
 
-const STANDARD_CASE_SUBFOLDERS = [
-    'Demandas y Sentencias',
-    'Pruebas',
-    'Notificaciones y Escritos',
-    'Contratos',
-    'Facturas y Costas'
-];
+const delay = ms => new Promise(res => setTimeout(res, ms));
 
 function validatePathSegment(value, label) {
     if (
@@ -41,11 +39,16 @@ function assertPathWithinRoot(rootPath, candidatePath) {
 
 /**
  * AGENTE 4: EJECUTOR DE CARPETAS Y ARCHIVOS EN DISCO LOCAL
- * Crea la estructura del expediente "<Nombre del Caso> - <Fecha>" con todas sus subcarpetas
- * (incluyendo 'Demandas y Sentencias' y 'Pruebas') y mueve el PDF, foto o vídeo a su ubicación exacta.
+ * Crea la estructura "<Cliente> / <Asunto> / <Categoría>" (con todas las categorías estándar,
+ * incluyendo 'Demandas y Sentencias' y 'Pruebas') y mueve el PDF, foto o vídeo a su ubicación exacta.
+ * Un cliente tiene una sola carpeta; cada procedimiento suyo es una subcarpeta de asunto ("Autos 123-2026" o "General").
  */
-function ensureCaseFolderStructure(destDir, caseFolderName, targetSubfolder = 'Otros') {
+function ensureCaseFolderStructure(destDir, caseFolderName, targetSubfolder = 'Otros', asunto = GENERAL_ASUNTO) {
     const safeCaseFolderName = validatePathSegment(caseFolderName, 'El nombre del caso');
+    const safeAsunto = validatePathSegment(asunto, 'El asunto');
+    if (isReservedCategoryName(safeAsunto)) {
+        throw new Error('El asunto contiene caracteres o un nombre no permitido.');
+    }
     const safeSubfolder = validatePathSegment(targetSubfolder, 'La carpeta');
     const rootPath = path.resolve(destDir);
     const caseFolderPath = path.join(rootPath, safeCaseFolderName);
@@ -57,15 +60,23 @@ function ensureCaseFolderStructure(destDir, caseFolderName, targetSubfolder = 'O
     const rootRealPath = fs.realpathSync(rootPath);
     assertPathWithinRoot(rootRealPath, fs.realpathSync(caseFolderPath));
 
-    // Crear siempre las subcarpetas principales (especialmente Demandas y Sentencias y Pruebas)
+    const asuntoFolderPath = path.join(caseFolderPath, safeAsunto);
+    assertPathWithinRoot(rootPath, asuntoFolderPath);
+    if (!fs.existsSync(asuntoFolderPath)) {
+        fs.mkdirSync(asuntoFolderPath, { recursive: true });
+        console.log(`📁 [Agente 4 - Ejecutor Disco] Creado asunto "${safeAsunto}" en "${caseFolderName}"`);
+    }
+    assertPathWithinRoot(rootRealPath, fs.realpathSync(asuntoFolderPath));
+
+    // Crear siempre las categorías principales (especialmente Demandas y Sentencias y Pruebas) dentro del asunto
     for (const sub of STANDARD_CASE_SUBFOLDERS) {
-        const subPath = path.join(caseFolderPath, sub);
+        const subPath = path.join(asuntoFolderPath, sub);
         if (!fs.existsSync(subPath)) {
             fs.mkdirSync(subPath, { recursive: true });
         }
     }
 
-    const targetSubfolderPath = path.join(caseFolderPath, safeSubfolder);
+    const targetSubfolderPath = path.join(asuntoFolderPath, safeSubfolder);
     if (!fs.existsSync(targetSubfolderPath)) {
         fs.mkdirSync(targetSubfolderPath, { recursive: true });
     }
@@ -73,6 +84,7 @@ function ensureCaseFolderStructure(destDir, caseFolderName, targetSubfolder = 'O
 
     return {
         caseFolderPath,
+        asuntoFolderPath,
         targetSubfolderPath
     };
 }
@@ -80,8 +92,8 @@ function ensureCaseFolderStructure(destDir, caseFolderName, targetSubfolder = 'O
 /**
  * Mueve el archivo al expediente correspondiente evitando colisiones de nombre y soportando archivos abiertos en Word
  */
-async function executeMoveToCaseFolder(sourcePath, destDir, caseFolderName, subfolder, proposedFilename) {
-    const { targetSubfolderPath } = ensureCaseFolderStructure(destDir, caseFolderName, subfolder);
+async function executeMoveToCaseFolder(sourcePath, destDir, caseFolderName, subfolder, proposedFilename, asunto = GENERAL_ASUNTO) {
+    const { targetSubfolderPath } = ensureCaseFolderStructure(destDir, caseFolderName, subfolder, asunto);
 
     let finalFilename = validatePathSegment(proposedFilename, 'El nombre del archivo');
     let destPath = path.join(targetSubfolderPath, finalFilename);

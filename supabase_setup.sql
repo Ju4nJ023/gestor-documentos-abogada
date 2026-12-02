@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS public.documents (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- 2b. Asunto (procedimiento) dentro de cada cliente: Cliente / Asunto / Categoría.
+--     Si la tabla ya existía de una versión anterior, esta línea añade la columna sin borrar datos.
+ALTER TABLE public.documents ADD COLUMN IF NOT EXISTS asunto TEXT NOT NULL DEFAULT 'General';
+
 -- 3. Revocar acceso público y conservar privilegios solo para service_role.
 --    LexVault no debe usar service_role desde el cliente ni desde una app local compartida.
 GRANT USAGE ON SCHEMA public TO service_role;
