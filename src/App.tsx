@@ -6,6 +6,7 @@ import { FilterPills } from './components/FilterPills';
 import { FileGrid } from './components/FileGrid';
 import { FileViewerModal } from './components/FileViewerModal';
 import { AutoUploader } from './components/AutoUploader';
+import { BuzonPanel } from './components/BuzonPanel';
 import { CloudSettingsModal } from './components/CloudSettingsModal';
 import { LocalSessionGate } from './components/LocalSessionGate';
 import { fetchFilesUnified, deleteFileUnified } from './services/cloudClient';
@@ -26,6 +27,7 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeType, setActiveType] = useState<FileType | null>(null);
   const [showUploader, setShowUploader] = useState(true);
+  const [showBuzon, setShowBuzon] = useState(false);
 
   const [viewingFile, setViewingFile] = useState<FileData | null>(null);
 
@@ -237,6 +239,17 @@ function App() {
             </div>
             {showUploader && (
               <AutoUploader onUploadSuccess={fetchFiles} />
+            )}
+          </div>
+
+          {/* Buzón de entrega y devolución: ENTREGAR -> clasificar copiando -> RESULTADO */}
+          <div className="uploader-section">
+            <div className="uploader-toggle-header" onClick={() => setShowBuzon(!showBuzon)}>
+              <span>Buzón de entrega y devolución (para documentos que llegan de otra persona)</span>
+              {showBuzon ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </div>
+            {showBuzon && (
+              <BuzonPanel onChanged={fetchFiles} />
             )}
           </div>
 

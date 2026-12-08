@@ -5,6 +5,8 @@ const { randomBytes } = require('node:crypto');
 const { execFile, spawn } = require('child_process');
 const express = require('express');
 const multer = require('multer');
+const { isAutomationEnabled } = require('./automationConfig.cjs');
+const buzon = require('./buzonService.cjs');
 const {
     createSession,
     csrfIsValid,
@@ -67,9 +69,14 @@ const WATCH_DIRS = [...new Set(candidateWatchDirs)].filter(dir => fs.existsSync(
 const WATCH_DIR = WATCH_DIRS[0] || path.join(homeDir, 'Downloads');
 const DEST_DIR = getSecret('DEST_DIR') || path.join(homeDir, 'Gestor_Casos');
 const METADATA_FILE = process.env.LEXVAULT_METADATA_FILE || path.join(DEST_DIR, '.lexvault_metadata.json');
-const AUDIT_FILE = path.join(__dirname, '.lexvault-data', 'audit.jsonl');
+// Los registros (auditoría y clasificación) guardan nombres de archivo de clientes: por defecto van a la carpeta de casos,
+// que está FUERA de OneDrive, y no a la carpeta del proyecto (que OneDrive sincroniza con la nube).
+const DATA_DIR = process.env.LEXVAULT_DATA_DIR || path.join(DEST_DIR, '.lexvault-data');
+const AUDIT_FILE = path.join(DATA_DIR, 'audit.jsonl');
 const SKIP_AUTOMATION = process.env.LEXVAULT_SKIP_AUTOMATION === 'true';
-const CLASSIFICATION_LOG = process.env.LEXVAULT_CLASSIFICATION_LOG || path.join(__dirname, '.lexvault-data', 'clasificacion.jsonl');
+// La vigilancia automática mueve archivos de Descargas/Escritorio/Documentos: APAGADA por defecto (ver automationConfig.cjs).
+const WATCHER_ENABLED = isAutomationEnabled(process.env);
+const CLASSIFICATION_LOG = process.env.LEXVAULT_CLASSIFICATION_LOG || path.join(DATA_DIR, 'clasificacion.jsonl');
 
 // Registro de cada decisión del clasificador (archivado / para revisar / descartado). Sin citas del documento.
 function recordClassification(entry) {
@@ -294,7 +301,8 @@ async function processAndMoveFile(sourcePath, originalFilename, options = {}) {
             metadata[relPath] = metaEntry;
             saveMetadata(metadata);
             report(keepForReview ? 'revision' : 'archivado', {
-                destination: { caseName: analysis.casoName, asunto: analysis.asunto || GENERAL_ASUNTO, subfolder: analysis.subfolder }
+                destination: { caseName: analysis.casoName, asunto: analysis.asunto || GENERAL_ASUNTO, subfolder: analysis.subfolder },
+                finalPath: destPath // ruta real en disco: la usa el buzón para exportar; NO se envía al navegador
             });
 
             // Solo sincroniza con la nube si PRIVACY_LOCAL_ONLY es false
@@ -892,7 +900,11 @@ app.post('/api/upload', receiveUploads, async (req, res) => {
             try {
                 const moved = await processAndMoveFile(file.path, file.originalname, {
                     manualUpload: true,
-                    onDecision: entry => decisions.push(entry)
+                    onDecision: entry => {
+                        const publicEntry = { ...entry };
+                        delete publicEntry.finalPath; // la ruta absoluta no sale hacia el navegador
+                        decisions.push(publicEntry);
+                    }
                 });
                 if (moved) processed.push({ originalName: file.originalname });
                 else skipped.push({ originalName: file.originalname });
@@ -947,8 +959,9 @@ app.get('/api/status', async (req, res) => {
                 'Agente 4: Ejecutor de Carpetas y Pruebas en Disco'
             ]
         },
-        watchDir: WATCH_DIR,
-        watchDirs: WATCH_DIRS,
+        watcherEnabled: WATCHER_ENABLED,
+        watchDir: WATCHER_ENABLED ? WATCH_DIR : null,
+        watchDirs: WATCHER_ENABLED ? WATCH_DIRS : [],
         destDir: DEST_DIR,
         cloud: getCloudStatus()
     });
@@ -1042,6 +1055,85 @@ app.post('/api/cloud/sync', async (req, res) => {
     }
 });
 
+// --- BUZÓN DE ENTREGA Y DEVOLUCIÓN ---
+// ENTREGAR (la abogada deja copias) -> LexVault clasifica COPIANDO -> RESULTADO (lote ordenado + índice + LISTO.txt).
+// Es manual (botón "Procesar buzón"): no hay vigilancia continua ni puertos nuevos. Ver buzonService.cjs.
+const BUZON_DIR = getSecret('BUZON_DIR') || path.join(homeDir, 'Buzon_LexVault');
+const BUZON_REGISTRY = path.join(DEST_DIR, '.buzon_registro.json');
+let buzonBusy = false;
+try {
+    buzon.ensureBuzonFolders(BUZON_DIR);
+} catch (error) {
+    console.warn(`⚠️ No se pudo preparar la carpeta del buzón (${BUZON_DIR}): ${error.message}`);
+}
+
+app.get('/api/buzon/estado', async (req, res) => {
+    try {
+        res.json(await buzon.getBuzonStatus({
+            buzonDir: BUZON_DIR,
+            registryFile: BUZON_REGISTRY,
+            allowedExtensions: ALLOWED_EXTENSIONS,
+            busy: buzonBusy
+        }));
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/buzon/procesar', async (req, res) => {
+    if (buzonBusy) {
+        return res.status(409).json({ error: 'Ya hay un lote en proceso. Espera a que termine.' });
+    }
+    buzonBusy = true;
+    try {
+        const summary = await buzon.runBatch({
+            buzonDir: BUZON_DIR,
+            destDir: DEST_DIR,
+            registryFile: BUZON_REGISTRY,
+            allowedExtensions: ALLOWED_EXTENSIONS,
+            settleMs: Number(process.env.LEXVAULT_BUZON_SETTLE_MS ?? 2500),
+            minAgeMs: Number(process.env.LEXVAULT_BUZON_MIN_AGE_MS ?? 2000),
+            // Si la guarda pausó el lote (posible cifrado masivo), el usuario puede confirmar con { forzar: true }
+            ignoreGuard: req.body && req.body.forzar === true,
+            // Siempre sobre una COPIA temporal: el archivo de ENTREGAR nunca se mueve ni se borra.
+            processFile: (copyPath, originalName, extra) => processAndMoveFile(copyPath, originalName, {
+                manualUpload: true,
+                onDecision: extra.onDecision
+            })
+        });
+        res.json(summary);
+    } catch (err) {
+        console.error('❌ [Buzón] Error al procesar el lote:', err);
+        res.status(500).json({ error: err.message });
+    } finally {
+        buzonBusy = false;
+    }
+});
+
+app.post('/api/buzon/purgar', (req, res) => {
+    const { batchId, confirmar } = req.body || {};
+    if (confirmar !== true) {
+        return res.status(400).json({ error: 'Falta la confirmación: la purga borra datos y no se puede deshacer.' });
+    }
+    if (buzonBusy) {
+        return res.status(409).json({ error: 'Hay un lote en proceso. Espera a que termine.' });
+    }
+    try {
+        const result = buzon.purgeBatch({
+            buzonDir: BUZON_DIR,
+            destDir: DEST_DIR,
+            registryFile: BUZON_REGISTRY,
+            metadataFile: METADATA_FILE,
+            classificationLog: CLASSIFICATION_LOG,
+            batchId
+        });
+        res.json(result);
+    } catch (err) {
+        const status = err.message.includes('no válido') ? 400 : (err.message.includes('no encontrado') ? 404 : 500);
+        res.status(status).json({ error: err.message });
+    }
+});
+
 const PORT = Number(getSecret('PORT', '3001')) || 3001;
 app.listen(PORT, '127.0.0.1', async () => {
     const ollamaStatus = SKIP_AUTOMATION
@@ -1059,9 +1151,14 @@ app.listen(PORT, '127.0.0.1', async () => {
         console.log('   ├─ Agente 3: Visión Local de Fotos y Vídeos (moondream + ffmpeg)');
         console.log('   └─ Agente 4: Creador de Carpetas (Caso - Fecha / Pruebas)');
         console.log(`🛡️  Privacidad Estricta Local: ${isLocalPrivacyOnly() ? 'ACTIVA (Ningún dato sale de este PC)' : 'Híbrida'}`);
-        console.log(`👁️  Vigilando (${WATCH_DIRS.length} carpetas):`);
-        WATCH_DIRS.forEach(dir => console.log(`    - ${dir}`));
     }
+    if (WATCHER_ENABLED) {
+        console.log(`👁️  Vigilando (${WATCH_DIRS.length} carpetas) — esto MUEVE archivos de esas carpetas:`);
+        WATCH_DIRS.forEach(dir => console.log(`    - ${dir}`));
+    } else {
+        console.log('🔕 Vigilancia automática APAGADA (por defecto). No se mueve ningún archivo por su cuenta; actívala con LEXVAULT_AUTOMATION=true.');
+    }
+    console.log(`📮 Buzón de entrega y devolución: ${BUZON_DIR}`);
     console.log(`📁 Guardando casos en: ${DEST_DIR}`);
     console.log('==============================================================\n');
 });
@@ -1125,8 +1222,8 @@ async function scanRecentFilesInWatchedFolders() {
     }
 }
 
-if (SKIP_AUTOMATION) {
-    console.log('🧪 Escaneo y vigilancia automática omitidos por LEXVAULT_SKIP_AUTOMATION=true.');
+if (!WATCHER_ENABLED) {
+    console.log('🔕 Escaneo inicial y vigilancia de carpetas omitidos (apagados por defecto).');
 } else {
     // Ejecutar escaneo inicial al encender el robot
     scanRecentFilesInWatchedFolders();

@@ -61,6 +61,20 @@ function extractCaseDateFromText(text, fallbackMtime) {
 }
 
 /**
+ * La fecha que propone la IA solo se acepta si coincide con la extraída del texto o aparece literalmente en él: un modelo
+ * de 3B puede inventarla (el nombre de la carpeta de un cliente llevaba una fecha que no estaba en ningún sitio).
+ * Si no, se mantiene la fecha que sale del texto por reglas o, en su defecto, la fecha del archivo.
+ */
+function chooseCaseDate(aiDate, extractedDate, textSample) {
+    const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+    if (typeof aiDate === 'string' && isoDate.test(aiDate)
+        && (aiDate === extractedDate || String(textSample || '').includes(aiDate))) {
+        return aiDate;
+    }
+    return extractedDate;
+}
+
+/**
  * Busca apellidos/clientes por heurística local en el texto o nombre de archivo
  */
 function extractClientByRegex(fileName, textSample, knownCases = []) {
@@ -156,9 +170,7 @@ Devuelve SOLO este JSON:
                 confidence = 92;
             }
         }
-        if (aiRes && aiRes.caseDate && /^\d{4}-\d{2}-\d{2}$/.test(aiRes.caseDate)) {
-            caseDate = aiRes.caseDate;
-        }
+        caseDate = chooseCaseDate(aiRes && aiRes.caseDate, extractedDate, textSample);
         if (aiRes && VALID_SUBFOLDERS.includes(aiRes.subfolder)) {
             subfolder = aiRes.subfolder;
         }
@@ -198,5 +210,6 @@ Devuelve SOLO este JSON:
 
 module.exports = {
     extractCaseDateFromText,
+    chooseCaseDate,
     runCaseDateAgent
 };

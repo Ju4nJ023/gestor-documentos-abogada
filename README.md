@@ -50,11 +50,36 @@ node robot.cjs
 
 Este modo temporal mantiene disponibles los endpoints de la API, pero omite el procesamiento automático de archivos. Cierra el servidor con `Ctrl+C` cuando termines.
 
-## Organización automática selectiva
+## Vigilancia automática (apagada por defecto)
 
-El robot vigila las carpetas estándar de Descargas, Escritorio y Documentos. Los PDF y documentos Word solo se mueven si el filtro los identifica como jurídicos. Las fotos y los vídeos solo se archivan si el nombre del archivo o el análisis visual los asocia a un expediente existente; si no hay una asociación clara, permanecen en su carpeta original. El audio requiere que el nombre del archivo coincida con un expediente.
+La vigilancia de las carpetas de Descargas, Escritorio y Documentos **MUEVE** los archivos que clasifica, por eso **está apagada por defecto**: LexVault no toca nada por su cuenta. Para activarla hay que pedirlo expresamente con `LEXVAULT_AUTOMATION=true`. En ese modo, los PDF y documentos Word solo se mueven si el filtro los identifica como jurídicos; las fotos y los vídeos solo se archivan si se asocian a un expediente existente.
 
-Para ensayar cambios del robot sin escanear ni vigilar carpetas personales, inicia los servicios con `LEXVAULT_SKIP_AUTOMATION=true`.
+`LEXVAULT_SKIP_AUTOMATION=true` desactiva siempre la vigilancia y la comprobación de la IA (lo usan las pruebas).
+
+## Clasificación de documentos
+
+Cada documento acaba en uno de tres estados, y nunca se descarta en silencio:
+
+- **Jurídico**: se archiva en `Cliente / Asunto / Categoría`. Solo se aprueba solo con juzgado y número de autos en el texto, o con la IA y las reglas de acuerdo.
+- **Personal**: no se archiva, solo si las reglas y la IA coinciden.
+- **Dudoso** (escaneado sin leer, IA y reglas en desacuerdo, IA no disponible): va al cliente **Por Revisar**, marcado para revisión manual. LexVault no tiene OCR, así que los PDF escaneados quedan aquí.
+
+Cada documento guarda cómo se decidió (quién, por qué, qué frase del texto), visible en su ficha y en el resultado de cada subida.
+
+## Buzón de entrega y devolución
+
+Para documentos que llegan de otra persona (por USB, carpeta compartida o sincronización): carpeta `Buzon_LexVault` en tu carpeta de usuario, con `ENTREGAR` y `RESULTADO`.
+
+1. La persona deja **copias** en `ENTREGAR`. LexVault nunca escribe, mueve ni borra nada ahí.
+2. En la interfaz, **Buzón de entrega y devolución → Procesar buzón** (manual: no hay vigilancia continua).
+3. El lote ordenado queda en `RESULTADO/<lote>`: `Cliente / Asunto / Categoría`, una carpeta `No archivados`, un `indice.csv` (Excel) y, al final, `LISTO.txt`.
+4. **Purgar lote** borra del equipo lo que el buzón creó para ese lote y comprueba que no queda nada. No toca `ENTREGAR`.
+
+Es idempotente (huella SHA-256 de cada archivo) y espera a que los archivos terminen de copiarse. `node scripts/crearKitMadre.cjs` crea una carpeta lista para copiar a un USB, sin programas. Variables: `BUZON_DIR` (carpeta del buzón). Los registros se guardan en la carpeta de casos, fuera de OneDrive.
+
+**Guarda contra cambios masivos**: si muchos archivos ya entregados cambian de contenido de golpe (5 o más y al menos el 30 % de ENTREGAR), o aparecen archivos con extensiones típicas de cifrado malicioso (`.locked`, `.encrypted`, `.crypt`...), el lote se **pausa** antes de procesar nada y se pide confirmación. Es una red de seguridad, **no una defensa completa**: un cifrado lento (pocos archivos por tanda) o que renombre los archivos no la dispara, y puede dar falsos avisos con nombres genéricos repetidos. No sustituye a tener un equipo actualizado, antivirus y copias de seguridad aparte.
+
+**Antes de usar documentos reales de clientes**: acuerdo escrito de la abogada responsable, equipo con Windows actualizado, disco cifrado o USB cifrado, y un ensayo previo con documentos inventados que incluya la purga.
 
 ## Uso local sin cuenta
 
